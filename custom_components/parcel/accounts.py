@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.auth.models import User
 from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 
 from .const import DOMAIN
@@ -59,3 +59,18 @@ def may_change(hass: HomeAssistant, user: User) -> bool:
         for entry in er.async_get(hass).entities.values()
         if entry.platform == DOMAIN
     )
+
+
+async def async_refresh_all(coordinators: list[ParcelCoordinator]) -> None:
+    """Check each account now. One that can't be checked doesn't stop the others.
+
+    Raises the first account's error once all have had their turn.
+    """
+    first: HomeAssistantError | None = None
+    for coordinator in coordinators:
+        try:
+            await coordinator.async_manual_refresh()
+        except HomeAssistantError as err:
+            first = first or err
+    if first is not None:
+        raise first

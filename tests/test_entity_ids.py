@@ -23,6 +23,12 @@ from .conftest import check_until_gone
 from .test_init import setup
 from custom_components.parcel.const import CONF_ACCOUNT_TOKEN, CONF_PACKAGE_ID_SECRET, DOMAIN
 from custom_components.parcel.entity import package_id
+from custom_components.parcel.event import ParcelUpdateEvent
+from custom_components.parcel.sensor import (
+    ParcelNextDeliverySensor,
+    ParcelPackageSensor,
+    ParcelSummarySensor,
+)
 
 UPS = "1Z999AA10123456784"
 AMAZON = "TBA312345678901"
@@ -208,3 +214,10 @@ async def test_an_account_saved_by_a_later_version_is_left_alone(
     entry.add_to_hass(hass)
     assert not await start(hass, entry)
     assert entry.state is ConfigEntryState.MIGRATION_ERROR
+
+
+def test_tracking_numbers_stay_out_of_history() -> None:
+    """Every entity that shows a tracking number keeps it out of the recorder."""
+    for entity in (ParcelPackageSensor, ParcelNextDeliverySensor, ParcelUpdateEvent):
+        assert "tracking_number" in entity._unrecorded_attributes, entity.__name__
+    assert "packages" in ParcelSummarySensor._unrecorded_attributes

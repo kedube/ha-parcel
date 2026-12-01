@@ -83,6 +83,7 @@ export function normalizePayload(payload) {
         etaStart: toDate(d.eta_start),
         etaEnd: toDate(d.eta_end),
         etaDate: d.eta_date || null,
+        etaDateEnd: d.eta_date_end || null,
         deliveredAt: toDate(d.delivered_at),
         events: (d.events || []).map((e) => ({
           text: e.event,
@@ -110,6 +111,7 @@ export function normalizePayload(payload) {
         etaStart: null,
         etaEnd: null,
         etaDate: null,
+        etaDateEnd: null,
         deliveredAt: null,
         events: [],
         icon: p.icon,
@@ -124,28 +126,66 @@ export function normalizePayload(payload) {
 /** How a package's status is shown. A status this panel doesn't know reads as "not found yet". */
 export const statusOf = (d) => (d.pending ? PENDING : STATUS[d.status] || STATUS.not_found);
 
-/** The local day a package is expected, as 'YYYY-MM-DD', or null. */
+/** The local day a package is expected (the first, for a range), as 'YYYY-MM-DD', or null. */
 export function dayKey(d, fmt) {
   if (d.etaDate) return d.etaDate;
   const when = d.etaStart || d.etaEnd;
   return when ? fmt.ymd(when) : null;
 }
 
-export function sortTime(d) {
-  if (d.etaStart || d.etaEnd) return (d.etaStart || d.etaEnd).getTime();
-  if (d.etaDate) return Date.parse(`${d.etaDate}T00:00:00`);
-  return Infinity;
+/** The first and last day a package is expected ({ first, last }), or null. */
+export function dayRange(d, fmt) {
+  const first = dayKey(d, fmt);
+  if (!first) return null;
+  const last = d.etaDateEnd || (d.etaEnd ? fmt.ymd(d.etaEnd) : first);
+  return { first, last: last > first ? last : first };
+}
+
+/**
+ * The "today" a package's day is compared with. A day the carrier gave without a time
+ * is a day in Home Assistant's time zone, so it's compared with today there
+ * (view.homeToday), which differs from the person's today only while they travel.
+ */
+export const todayFor = (d, view) => (!d.etaStart && !d.etaEnd && d.etaDate && view.homeToday) || view.today;
+
+/**
+ * The day a package counts as expected on: today while it's out for delivery, or
+ * partway through a range of days; otherwise the first day it's expected. Null when
+ * the carrier gave no date.
+ */
+export function expectedDay(d, view) {
+  const today = todayFor(d, view);
+  if (statusOf(d).key === 'out') return today;
+  const range = dayRange(d, view.fmt);
+  if (!range) return null;
+  return range.first < today && today <= range.last ? today : range.first;
+}
+
+/** Whether a package's time window falls on a day (not one from an earlier estimate). */
+export function windowOn(d, day, fmt) {
+  if (!d.etaStart && !d.etaEnd) return false;
+  return fmt.ymd(d.etaStart || d.etaEnd) <= day && day <= fmt.ymd(d.etaEnd || d.etaStart);
+}
+
+/** A number to sort by expected arrival: the day, then the time (a day without one first). */
+export function sortTime(d, view) {
+  const day = expectedDay(d, view);
+  if (!day) return Infinity;
+  const when = d.etaStart || d.etaEnd;
+  const minutes = when && windowOn(d, day, view.fmt) ? view.fmt.hours(when) * 60 : -1;
+  return daysBetween('2000-01-01', day) * 1440 + minutes;
 }
 
 /** Which section of the page a package belongs in. */
-export function groupOf(d, today, fmt) {
+export function groupOf(d, view) {
   if (d.pending) return 'new';
   const st = statusOf(d);
   if (st.key === 'delivered') return 'delivered';
   if (st.attn) return 'attention';
   if (st.key === 'pickup') return 'pickup';
-  const day = dayKey(d, fmt);
-  if (st.key === 'out' || day === today) return 'today';
+  const today = todayFor(d, view);
+  const day = expectedDay(d, view);
+  if (day === today) return 'today';
   if (!day) return 'nodate';
   const diff = daysBetween(today, day);
   if (diff < 0) return 'late';
@@ -155,15 +195,16 @@ export function groupOf(d, today, fmt) {
 }
 
 /** Every package in its section, each section in the order it should be read. */
-export function grouped(list, today, fmt) {
+export function grouped(list, view) {
   const g = { attention: [] };
   for (const key of ORDER) g[key] = [];
-  for (const d of list) g[groupOf(d, today, fmt)].push(d);
+  for (const d of list) g[groupOf(d, view)].push(d);
+  const byArrival = (a, b) => sortTime(a, view) - sortTime(b, view);
   for (const key of ORDER) {
     if (key === 'delivered') g[key].sort((a, b) => (b.deliveredAt?.getTime() || 0) - (a.deliveredAt?.getTime() || 0));
-    else g[key].sort((a, b) => sortTime(a) - sortTime(b));
+    else g[key].sort(byArrival);
   }
-  g.attention.sort((a, b) => sortTime(a) - sortTime(b));
+  g.attention.sort(byArrival);
   return g;
 }
 
@@ -231,9 +272,10 @@ export function reasonOf(d, st, view) {
   const last = d.events[0];
   const carrier = d.carrierShort || d.carrierName;
   if (st.key === 'failed') {
-    const nextDay = dayKey(d, view.fmt);
+    const nextDay = expectedDay(d, view);
+    const inWindow = nextDay && d.etaStart && d.etaEnd && windowOn(d, nextDay, view.fmt);
     const retry = nextDay
-      ? `${carrier} will try again ${dayName(view.fmt, nextDay, view.today)}${d.etaStart && d.etaEnd ? `, ${view.fmt.window(d.etaStart, d.etaEnd)}` : ''}.`
+      ? `${carrier} will try again ${dayName(view.fmt, nextDay, todayFor(d, view))}${inWindow ? `, ${view.fmt.window(d.etaStart, d.etaEnd)}` : ''}.`
       : `Check with ${carrier} about the next attempt.`;
     const why = last?.additional ? `${last.additional.split('. ')[0].replace(/\.$/, '')}. ` : '';
     return { title: 'Missed delivery', hint: `${why}${retry}` };
@@ -255,15 +297,19 @@ export function badgeOf(d, st, view) {
       : { main: cap(dayName(fmt, day, today, false)), sub: fmt.time(d.deliveredAt) };
   }
   if (st.key === 'pickup') return { main: 'Pick up', sub: 'ready now' };
-  const day = dayKey(d, fmt);
+  const day = expectedDay(d, view);
   if (!day) return { main: '—', sub: 'no date yet' };
-  const timeText = d.etaStart && d.etaEnd ? fmt.window(d.etaStart, d.etaEnd) : d.etaEnd ? `by ${fmt.time(d.etaEnd)}` : '';
-  const diff = daysBetween(today, day);
-  if (diff === 0) return { main: timeText || 'Today', sub: timeText ? 'today' : 'any time' };
-  if (diff < 0) return { main: 'Late', sub: `was due ${fmt.monthDay(day)}` };
-  if (diff === 1) return { main: 'Tomorrow', sub: timeText };
-  if (diff < 6) return { main: fmt.weekday(day, 'short'), sub: fmt.monthDay(day) };
-  return { main: fmt.monthDay(day), sub: fmt.weekday(day, 'short') };
+  const dayToday = todayFor(d, view);
+  const last = dayRange(d, fmt)?.last;
+  // More days to come after this one: "Nov 16 – Nov 18".
+  const until = last && last > day ? last : null;
+  const timeText = !windowOn(d, day, fmt) ? '' : d.etaStart && d.etaEnd ? fmt.window(d.etaStart, d.etaEnd) : d.etaEnd ? `by ${fmt.time(d.etaEnd)}` : '';
+  const diff = daysBetween(dayToday, day);
+  if (diff === 0) return { main: timeText || 'Today', sub: timeText ? 'today' : until ? `or by ${fmt.weekday(until, 'short')}` : 'any time' };
+  if (diff < 0) return { main: 'Late', sub: `was due ${fmt.monthDay(last || day)}` };
+  if (diff === 1) return { main: 'Tomorrow', sub: until ? `to ${fmt.weekday(until, 'short')}` : timeText };
+  if (diff < 6) return { main: fmt.weekday(day, 'short'), sub: until ? `to ${fmt.weekday(until, 'short')}` : fmt.monthDay(day) };
+  return { main: fmt.monthDay(day), sub: until ? `to ${fmt.monthDay(until)}` : fmt.weekday(day, 'short') };
 }
 
 /** The small grey line on a card: carrier, where it is, how long ago. */
@@ -295,20 +341,27 @@ export function etaFor(d, st, view) {
     const r = reasonOf(d, st, view);
     return { main: r.title, sub: r.hint };
   }
-  const day = dayKey(d, fmt);
+  const day = expectedDay(d, view);
   if (!day) return { main: 'No delivery date yet', sub: 'The carrier hasn’t shared an estimate.' };
+  const dayToday = todayFor(d, view);
+  // The last day it's expected; never before the day it counts as expected (out for
+  // delivery with an old date is today, not late).
+  const range = dayRange(d, fmt);
+  const last = range && range.last > day ? range.last : day;
+  const inWindow = windowOn(d, day, fmt);
   let sub = '';
-  if (d.etaStart && d.etaEnd) sub = cap(fmt.between(d.etaStart, d.etaEnd));
-  else if (d.etaEnd) sub = `By ${fmt.time(d.etaEnd)}`;
+  if (inWindow && d.etaStart && d.etaEnd) sub = cap(fmt.between(d.etaStart, d.etaEnd));
+  else if (inWindow && d.etaEnd) sub = `By ${fmt.time(d.etaEnd)}`;
+  else if (last > day) sub = `It could come any day until ${dayName(fmt, last, dayToday)}.`;
   else if (st.key === 'pre') sub = 'The carrier doesn’t have the package yet.';
-  else if (day === today) sub = 'No time window from the carrier.';
+  else if (day === dayToday) sub = 'No time window from the carrier.';
   let note = '';
-  if (d.etaStart && fmt.ymd(d.etaStart) === today) {
+  if (inWindow && d.etaStart && fmt.ymd(d.etaStart) === today) {
     note = d.etaStart <= now && (!d.etaEnd || now <= d.etaEnd) ? 'Could arrive any minute' : countdown(d.etaStart, now);
   }
-  const late = daysBetween(today, day) < 0;
+  const late = daysBetween(dayToday, last) < 0;
   return {
-    main: late ? `Expected ${dayName(fmt, day, today)}` : `Arriving ${dayName(fmt, day, today)}`,
+    main: late ? `Expected ${dayName(fmt, last, dayToday)}` : `Arriving ${dayName(fmt, day, dayToday)}`,
     sub: late ? 'Running late. The carrier hasn’t updated the date.' : sub,
     note,
   };
@@ -328,8 +381,10 @@ export function heroModel(g, view) {
   let color = '--st-out';
   if (todays.length) {
     kind = 'today';
-    const starts = todays.filter((d) => d.etaStart).map((d) => d.etaStart.getTime());
-    const ends = todays.filter((d) => d.etaEnd || d.etaStart).map((d) => (d.etaEnd || d.etaStart).getTime());
+    // Only windows for today: an earlier estimate's times don't say when it comes now.
+    const timed = todays.filter((d) => windowOn(d, today, fmt));
+    const starts = timed.filter((d) => d.etaStart).map((d) => d.etaStart.getTime());
+    const ends = timed.filter((d) => d.etaEnd || d.etaStart).map((d) => (d.etaEnd || d.etaStart).getTime());
     if (starts.length && ends.length) sub = `Expected ${fmt.between(new Date(Math.min(...starts)), new Date(Math.max(...ends)))}.`;
     else if (ends.length) sub = `Expected by ${fmt.time(new Date(Math.max(...ends)))}.`;
     else sub = 'The carriers haven’t shared delivery times yet.';
@@ -342,7 +397,7 @@ export function heroModel(g, view) {
     kind = 'none';
     color = '--st-transit';
     const next = [...g.tomorrow, ...g.week, ...g.later][0];
-    sub = next ? `Next up: ${next.description}, ${dayName(fmt, dayKey(next, fmt), today)}.` : 'Your packages are on their way.';
+    sub = next ? `Next up: ${next.description}, ${dayName(fmt, expectedDay(next, view), todayFor(next, view))}.` : 'Your packages are on their way.';
   }
 
   const stats = [];
@@ -372,7 +427,8 @@ export function roadLayout(todays, deliveredToday, view) {
   const pins = [];
   const anytime = [];
   for (const d of todays) {
-    if (!d.etaStart && !d.etaEnd) {
+    // No time, or only one from an earlier estimate (out for delivery a day late, say).
+    if (!windowOn(d, today, fmt)) {
       anytime.push(d);
       continue;
     }

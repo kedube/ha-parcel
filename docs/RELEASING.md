@@ -36,9 +36,9 @@ gh workflow run release.yml -f release_type=beta -f summary="Try the new morning
 
 ## What the workflow does
 
-1. **Works out the version** from the existing tags. It stops if nothing has changed since the last release, so a double click can't publish the same thing twice.
+1. **Works out the version** from the existing tags. It stops straight away if `main` has changed since the run started (another release, or new commits), which is what stops a double click: the second run starts from the same commit, and the first one's release has moved `main` on by the time it begins. It also stops if nothing has changed since the last release. If an earlier release was tagged but its GitHub release never appeared, it finishes that one instead; see below.
 2. **Runs the checks**: the same ones CI runs on every push (lint, type checks, tests for the integration and the panel, Home Assistant's manifest check, the HACS check, and that the built panel and brand images match their sources).
-3. **Sets the version** in `custom_components/parcel/manifest.json`, commits that to `main` as "Release 0.02", and tags the commit.
+3. **Sets the version** in `custom_components/parcel/manifest.json`, commits that to `main` as "Release 0.02", and tags the commit. When the manifest already says that version (a second beta of the same version, or a beta promoted as it is), there's no commit and the tag goes on the latest commit.
 4. **Pushes** the commit and the tag together. If `main` has moved on since the run started, the push is refused and nothing is released.
 5. **Publishes the GitHub release** with the release notes and `parcel.zip` (the integration folder, for people who install by hand). A beta is marked as a pre-release; a minor or major becomes the latest release.
 
@@ -61,12 +61,15 @@ Commit subjects end up in front of users, so write them as changes a user would 
 | --- | --- |
 | A check failed | Nothing was published. Fix the problem on `main` and run the workflow again. |
 | "Nothing has changed since 0.02" | There are no new commits to release. |
-| The push was refused | `main` changed while the workflow was running. Run it again. |
-| It failed after the tag was pushed | Use **Re-run failed jobs** on that run. It continues from the tag and publishes that same version. (A fresh run won't do it: it will say nothing has changed.) |
+| "main has changed since this run started" | Another release or new commits landed first. Start a new run. |
+| The push was refused | `main` changed while the workflow was running. Start a new run. |
+| It failed after the tag was pushed | Use **Re-run failed jobs** on that run: it continues from the tag and publishes that same version. Or start a new run of any kind: it sees the tag without a release and publishes that version first ("Finishing 0.02"), and then you run it again for the next one. A release left as a draft is finished the same way. |
 | A release went out that shouldn't have | If people may already have installed it, fix the problem and release the next version. Otherwise delete it with `gh release delete 0.02 --cleanup-tag`; the number becomes available again. |
 
 ## Good to know
 
 - **Permission to push.** The workflow pushes the release commit to `main` with GitHub's built-in token, which works while `main` is unprotected. If you add branch protection, allow GitHub Actions to bypass it.
+- **Waiting runs.** One release runs at a time and the next waits. GitHub keeps only one waiting run, so starting a third cancels the second one.
+- **Pinned actions.** The actions the workflows use are pinned to exact commits, and Dependabot ([`.github/dependabot.yml`](../.github/dependabot.yml)) proposes updates.
 - **Other tags.** Tags that aren't release versions (anything not shaped like `0.02` or `0.02b1`) are ignored.
 - **The pieces.** The workflow is [`.github/workflows/release.yml`](../.github/workflows/release.yml), the checks are [`.github/workflows/ci.yml`](../.github/workflows/ci.yml), and the version logic is [`scripts/release.py`](../scripts/release.py) with tests in [`tests/test_release.py`](../tests/test_release.py). A preview run works on any branch, which is the way to try a change to the pipeline.

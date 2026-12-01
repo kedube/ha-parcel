@@ -8,9 +8,11 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 from freezegun.api import FrozenDateTimeFactory
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_capture_events
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
 
 from .conftest import check_until_gone, raw
@@ -22,6 +24,7 @@ from custom_components.parcel.const import (
     DELIVERED_SENSOR_RETENTION,
     DOMAIN,
     EVENT_PACKAGE_UPDATE,
+    KEPT_EVENTS,
     UNLISTED_GRACE,
 )
 from custom_components.parcel.web_sign_in import expired_issue_id
@@ -426,3 +429,94 @@ async def test_a_kept_shipment_is_not_taken_over_by_another_of_the_same_order(
     assert coordinator.data.kept == {first}
     assert coordinator.data.deliveries[second].status == "in_transit"
     assert [(e.data["type"], e.data["key"]) for e in events] == [("added", second)]
+
+
+LAMP = "1Z999AA10123450000"
+LAMP_KEY = f"ups:{LAMP}"
+SOMEONE_ELSE = [web("1Z999AA19999999999", "ups", "Someone else's package")]
+
+
+def lamp() -> dict[str, Any]:
+    """A second package Parcel's API lists as delivered."""
+    return raw(
+        LAMP, "ups", "Desk lamp", 0, events=[{"event": "Delivered", "date": "2026-11-14 11:00:00"}]
+    )
+
+
+async def test_with_nothing_on_its_way_another_accounts_list_changes_nothing(
+    hass: HomeAssistant,
+    mock_parcel: SimpleNamespace,
+    config_entry: MockConfigEntry,
+    deliveries: list,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A list holding packages, but none of the kept ones, isn't this account's.
+
+    An empty list can't be told apart from an account whose packages were all
+    deleted, so that one is believed.
+    """
+    deliveries[:] = [shoes()]
+    mock_parcel.web_list.return_value = SOMEONE_ELSE
+    await setup(hass, config_entry)
+    coordinator = config_entry.runtime_data
+    events = async_capture_events(hass, EVENT_PACKAGE_UPDATE)
+    deliveries.clear()
+    await check_until_gone(hass, config_entry, freezer)
+    for _ in range(3):
+        await check(hass, config_entry, freezer, DELIVERED_CHECK_INTERVAL)
+    assert SHOES_KEY in coordinator.data.deliveries
+    assert removals(events) == []
+
+    mock_parcel.web_list.return_value = []
+    await check(hass, config_entry, freezer, DELIVERED_CHECK_INTERVAL)
+    await check(hass, config_entry, freezer, UNLISTED_GRACE)
+    assert SHOES_KEY not in coordinator.data.deliveries
+    assert removals(events) == [(SHOES_KEY, "deleted")]
+
+
+async def test_deleting_with_another_accounts_sign_in_is_refused_with_nothing_on_its_way(
+    hass: HomeAssistant,
+    mock_parcel: SimpleNamespace,
+    config_entry: MockConfigEntry,
+    deliveries: list,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """The kept packages tell this account's list apart when none are on their way."""
+    deliveries[:] = [shoes(), lamp()]
+    mock_parcel.web_list.return_value = [web(SHOES, "usps", "Running shoes"), web(LAMP, "ups", "x")]
+    await setup(hass, config_entry)
+    coordinator = config_entry.runtime_data
+    deliveries.clear()
+    await check_until_gone(hass, config_entry, freezer)
+    assert coordinator.data.kept == {SHOES_KEY, LAMP_KEY}
+
+    mock_parcel.web_list.return_value = SOMEONE_ELSE
+    with pytest.raises(HomeAssistantError) as err:
+        await coordinator.async_delete_package(SHOES_KEY)
+    assert err.value.translation_key == "web_sign_in_other_account"
+    mock_parcel.web_delete.assert_not_awaited()
+    assert SHOES_KEY in coordinator.data.deliveries
+
+
+async def test_a_kept_package_saves_only_its_newest_updates(
+    hass: HomeAssistant,
+    mock_parcel: SimpleNamespace,
+    config_entry: MockConfigEntry,
+    deliveries: list,
+) -> None:
+    """A long history doesn't make the saved file grow with every update."""
+    long = shoes()
+    long["events"] = [
+        {"event": f"Update {n}", "date": f"2026-11-14 {n // 60:02d}:{n % 60:02d}:00"}
+        for n in range(KEPT_EVENTS + 10, 0, -1)
+    ]
+    deliveries.append(long)
+    mock_parcel.web_list.return_value = WITH_SHOES
+    await setup(hass, config_entry)
+    storage = config_entry.runtime_data.storage
+    saved = storage.delivered[SHOES_KEY]["events"]
+    assert len(saved) == KEPT_EVENTS
+    assert saved[0] == long["events"][0]  # the newest
+    # Parcel's reply itself is kept whole, so nothing it listed is lost.
+    cached = next(d for d in storage.cached_response()[1] if d["tracking_number"] == SHOES)
+    assert len(cached["events"]) == KEPT_EVENTS + 10

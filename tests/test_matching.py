@@ -9,6 +9,7 @@ from .conftest import raw
 from custom_components.parcel.matching import (
     delivered_time,
     find_stored,
+    foreign_list,
     lists_any,
     lists_number,
     match_pending,
@@ -202,3 +203,19 @@ def test_whether_the_web_list_still_holds_a_package() -> None:
     assert still_listed([*items, web(MUGS, "amzlus", "Mugs")], ORDER, "amzlus")
     assert not still_listed(items, "1Z999AA10123456784", "usps")
     assert not still_listed([], ORDER, "amzlus")
+
+
+def test_telling_another_accounts_list_apart() -> None:
+    """Packages on their way decide; with none, the kept delivered ones do."""
+    mine = [web("1Z999AA10123456784", "ups", "Lamp"), web("9400111899223197428490", "usps", "x")]
+    theirs = [web("1Z999AA19999999999", "ups", "Someone else's")]
+    on_the_way = {"1Z999AA10123456784"}
+    kept = {"9400111899223197428490"}
+    assert not foreign_list(mine, on_the_way, kept)
+    assert foreign_list(theirs, on_the_way, kept)
+    assert foreign_list([], on_the_way, kept)  # cut short: the packages on their way are missing
+    assert not foreign_list(mine, set(), kept)
+    assert foreign_list(theirs, set(), kept)
+    # Nothing to go by: an empty list, or nothing known, is believed.
+    assert not foreign_list([], set(), kept)
+    assert not foreign_list(theirs, set(), set())

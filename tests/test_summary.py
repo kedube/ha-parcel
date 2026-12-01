@@ -108,3 +108,22 @@ def test_delivered_today_uses_the_local_day() -> None:
 def test_now_needs_a_time_zone() -> None:
     with pytest.raises(ValueError, match="timezone-aware"):
         build_summary([], nothing_delivered, datetime(2026, 11, 16, 9, 0))
+
+
+def test_partway_through_a_range_of_days_it_can_come_today() -> None:
+    """ "Nov 15 – Nov 17" on the 16th: arriving today, and today is the next day."""
+    ranged = package(
+        "Bookshelf", 2, date_expected="2026-11-15 00:00:00", date_expected_end="2026-11-17 00:00:00"
+    )
+    summary = build_summary([ranged], nothing_delivered, NOW)
+    assert [d.description for d in summary.arriving_today] == ["Bookshelf"]
+    assert summary.next_day == date(2026, 11, 16)
+    assert summary.next_timed is None
+
+    # Once the range is over, it's late, as a single day would be.
+    over = package(
+        "Bookshelf", 2, date_expected="2026-11-13 00:00:00", date_expected_end="2026-11-15 00:00:00"
+    )
+    summary = build_summary([over], nothing_delivered, NOW)
+    assert summary.arriving_today == []
+    assert summary.next_day is None

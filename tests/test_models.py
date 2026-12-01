@@ -72,6 +72,54 @@ def test_timestamps_win_over_text() -> None:
     assert delivery.eta_date is None
 
 
+def eta(**fields: object) -> tuple:
+    """(start, end, first day, last day) for a delivery with these expected fields."""
+    delivery = Delivery.from_api(
+        {"tracking_number": "1", "carrier_code": "ups", "status_code": 2, **fields}, TZ
+    )
+    return delivery.eta_start, delivery.eta_end, delivery.eta_date, delivery.eta_date_end
+
+
+def test_a_placeholder_timestamp_does_not_make_a_day_into_midnight() -> None:
+    assert eta(timestamp_expected=0, date_expected="2026-11-16 00:00:00") == (
+        None,
+        None,
+        date(2026, 11, 16),
+        None,
+    )
+
+
+def test_a_range_of_days_stays_days() -> None:
+    """Midnight to midnight, or to 23:59, is a range of days, not a time window."""
+    for end in ("2026-11-18 00:00:00", "2026-11-18 23:59:59"):
+        assert eta(date_expected="2026-11-16 00:00:00", date_expected_end=end) == (
+            None,
+            None,
+            date(2026, 11, 16),
+            date(2026, 11, 18),
+        ), end
+    # One day written as a range is just that day.
+    assert eta(date_expected="2026-11-16 00:00:00", date_expected_end="2026-11-16 23:59:00") == (
+        None,
+        None,
+        date(2026, 11, 16),
+        None,
+    )
+
+
+def test_a_day_with_an_end_time_is_by_that_time() -> None:
+    assert eta(date_expected="2026-11-16 00:00:00", date_expected_end="2026-11-16 17:00:00") == (
+        None,
+        datetime(2026, 11, 16, 17, 0, tzinfo=TZ),
+        None,
+        None,
+    )
+
+
+def test_only_an_end_day_is_that_day() -> None:
+    assert eta(date_expected_end="2026-11-18 00:00:00") == (None, None, date(2026, 11, 18), None)
+
+
 def test_placeholder_event_dates_are_unknown() -> None:
     """Amazon events carry '--//--' instead of a date."""
     delivery = Delivery.from_api(

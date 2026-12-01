@@ -41,6 +41,7 @@ from .const import (
     EVENT_NEEDS_ATTENTION,
     EVENT_PACKAGE_UPDATE,
     FOLLOW_UP_REFRESH_SECONDS,
+    KEPT_EVENTS,
     MANUAL_REFRESH_MIN_GAP,
     MANUAL_REFRESH_RESERVE,
     OUTAGE_GRACE,
@@ -52,7 +53,7 @@ from .const import (
 )
 from .matching import (
     find_stored,
-    lists_any,
+    foreign_list,
     lists_number,
     match_pending,
     same_package,
@@ -87,6 +88,14 @@ type EventListener = Callable[[str, dict[str, Any]], None]
 def _text(value: str | None) -> str | None:
     """A trimmed string, or None when there's nothing in it."""
     return (value or "").strip() or None
+
+
+def _for_keeping(listing: dict[str, Any]) -> dict[str, Any]:
+    """A delivered package's listing as it is saved: its newest KEPT_EVENTS updates only."""
+    events = listing.get("events")
+    if isinstance(events, list) and len(events) > KEPT_EVENTS:
+        return {**listing, "events": events[:KEPT_EVENTS]}
+    return listing
 
 
 def _other_shipment(key: str, other: str) -> bool:
@@ -499,7 +508,7 @@ class ParcelCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         for key, delivery in listings.items():
             # One hidden by a delete marker isn't saved, so it can't come back later.
             if delivery.status_code == DELIVERED and key in deliveries:
-                saved[key] = raw_listings[key]
+                saved[key] = _for_keeping(raw_listings[key])
             else:
                 saved.pop(key, None)
         kept: set[str] = set()
@@ -555,8 +564,8 @@ class ParcelCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         """Read the web app's list, and let go of kept packages deleted from Parcel.
 
         A package goes once two reads at least UNLISTED_GRACE apart both leave it out,
-        so one incomplete reply loses nothing. A list without the packages Parcel's
-        API says are on their way isn't this account's whole list, and changes nothing.
+        so one incomplete reply loses nothing. A list that can't be this account's
+        whole list (see matching.foreign_list) changes nothing.
         """
         web = self.web_client
         if web is None:
@@ -576,8 +585,9 @@ class ParcelCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             for delivery in snapshot.deliveries.values()
             if delivery.is_active
         }
-        if active and not lists_any(items, active):
-            _LOGGER.debug("Parcel's web list left out the packages on their way; ignoring it")
+        kept = {normalize_number(snapshot.deliveries[key].tracking_number) for key in snapshot.kept}
+        if foreign_list(items, active, kept):
+            _LOGGER.debug("Parcel's web list has none of this account's packages; ignoring it")
             return
         missing = self._missing_from_web
         for key in [key for key in missing if key not in snapshot.kept]:
@@ -752,6 +762,15 @@ class ParcelCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
             if delivery.is_active and key != besides
         }
 
+    def kept_numbers(self, *, besides: str | None = None) -> set[str]:
+        """Normalized numbers of the delivered packages kept on show (optionally but one)."""
+        snapshot = self.data or ParcelSnapshot()
+        return {
+            normalize_number(snapshot.deliveries[key].tracking_number)
+            for key in snapshot.kept
+            if key != besides and key in snapshot.deliveries
+        }
+
     def find_keys(self, tracking_number: str, carrier_code: str | None = None) -> list[str]:
         """Keys of tracked packages (listed, or just added) with this tracking number.
 
@@ -781,6 +800,8 @@ class ParcelCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         deliveries = []
         for delivery in snapshot.deliveries.values():
             item = delivery.as_dict()
+            # A postcode, email or the like for some carriers; the panel has no use for it.
+            del item["extra_information"]
             when = self.delivered_at(delivery)
             record = known.get(delivery.key)
             item.update(
@@ -1086,9 +1107,8 @@ class ParcelCoordinator(DataUpdateCoordinator[ParcelSnapshot]):
         ago, and only this account's own list can show that. Anything else is refused,
         so nothing is hidden here that is still in Parcel.
         """
-        others = self.active_numbers(besides=key)
-        if others and not lists_any(items, others):
-            # None of the account's other packages on their way are in it either.
+        if foreign_list(items, self.active_numbers(besides=key), self.kept_numbers(besides=key)):
+            # None of the account's other packages are in it either.
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="web_sign_in_other_account"
             )

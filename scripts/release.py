@@ -9,6 +9,9 @@ The released versions are the git tags; nothing else is consulted to decide what
 comes next. Standard library only, so the workflow can run it as-is.
 
     release.py next minor            # what a release of this kind would be called
+    release.py next minor --published FILE
+                                     # ...or the tagged release FILE (published release
+                                     # names, one a line) shows still needs publishing
     release.py stamp 0.02            # write the version into manifest.json
     release.py notes 0.02            # release notes (Markdown) for that version
 """
@@ -115,6 +118,18 @@ def next_version(tags: list[str], release_type: str) -> Version:
     return replace(target, beta=max(earlier, default=0) + 1)
 
 
+def unpublished_release(tags: list[str], published: set[str]) -> Version | None:
+    """A release that was tagged but never published, which should be finished first.
+
+    Only one newer than the latest published finished release counts, so an old tag
+    whose release was taken down on purpose isn't brought back. The oldest goes first.
+    """
+    finished = [v for v in released(tags) if str(v) in published and not v.is_beta]
+    floor = max((v.order for v in finished), default=(-1, 0, 0, 0))
+    waiting = [v for v in released(tags) if str(v) not in published and v.order > floor]
+    return min(waiting, key=lambda v: v.order, default=None)
+
+
 def previous_release(tags: list[str], version: Version) -> Version | None:
     """Where the release notes for a version start from.
 
@@ -169,8 +184,8 @@ def git(*args: str) -> str:
 
 
 def git_tags() -> list[str]:
-    """Every tag in the repository."""
-    return git("tag", "--list").split()
+    """Every tag in the repository, by name (whatever git's tag.sort setting says)."""
+    return git("tag", "--list", "--sort=refname").split()
 
 
 def commits_since(tag: str | None, ref: str = "HEAD") -> list[tuple[str, str]]:
@@ -281,6 +296,12 @@ def main(argv: list[str] | None = None) -> int:
 
     plan = commands.add_parser("next", help="work out the next version")
     plan.add_argument("release_type", choices=RELEASE_TYPES)
+    plan.add_argument(
+        "--published",
+        type=Path,
+        help="a file naming the published releases, one a line; a tagged release "
+        "missing from it is finished instead",
+    )
 
     stamping = commands.add_parser("stamp", help="write a version into manifest.json")
     stamping.add_argument("version")
@@ -295,14 +316,26 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "next":
             tags = git_tags()
-            version = next_version(tags, args.release_type)
-            check_something_changed(tags, version)
-            previous = previous_release(tags, version)
+            resume = None
+            if args.published is not None:
+                published = set(args.published.read_text(encoding="utf-8").split())
+                resume = unpublished_release(tags, published)
+            if resume is not None:
+                version = resume
+                print(
+                    f"{version} was tagged but not published; finishing it first.",
+                    file=sys.stderr,
+                )
+            else:
+                version = next_version(tags, args.release_type)
+                check_something_changed(tags, version)
+            previous = previous_release([t for t in tags if t != str(version)], version)
             _output(
                 version=str(version),
                 manifest_version=manifest_version(version),
                 prerelease="true" if version.is_beta else "false",
                 previous=str(previous) if previous else "",
+                resume="true" if resume is not None else "false",
             )
         elif args.command == "stamp":
             changed = stamp(args.manifest, _require(args.version))

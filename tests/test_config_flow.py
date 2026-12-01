@@ -6,6 +6,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from freezegun.api import FrozenDateTimeFactory
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -14,8 +15,9 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.util import dt as dt_util
 
-from .conftest import raw
+from .conftest import check_until_gone, raw
 from custom_components.parcel.api import (
     ParcelAuthError,
     ParcelConnectionError,
@@ -26,6 +28,7 @@ from custom_components.parcel.const import (
     CONF_ACCOUNT_TOKEN,
     CONF_ACCOUNT_TOKEN_SET_AT,
     CONF_REMOVE_ACCOUNT_TOKEN,
+    DATA_KEY_CHECKS,
     DOMAIN,
 )
 from custom_components.parcel.web_sign_in import expired_issue_id
@@ -45,6 +48,24 @@ async def test_user_flow(hass: HomeAssistant, mock_parcel: SimpleNamespace) -> N
     assert result["data"] == {"api_key": "good-key"}
     # Current, so no migration runs; the ID secret is made at the first setup.
     assert result["result"].minor_version == 2
+
+
+async def test_checking_the_key_counts_toward_the_hourly_limit(
+    hass: HomeAssistant, mock_parcel: SimpleNamespace
+) -> None:
+    """The form's check is one of Parcel's 20 an hour; setup counts it with its own."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    with patch("custom_components.parcel.async_register_panel", new_callable=AsyncMock):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"api_key": "good-key"}
+        )
+        await hass.async_block_till_done()
+    coordinator = result["result"].runtime_data
+    assert mock_parcel.get.await_count == 2  # the form's check, then setup's first check
+    assert coordinator.storage.reads_in_last_hour(dt_util.utcnow()) == 2
+    assert hass.data[DATA_KEY_CHECKS] == {}
 
 
 async def test_user_flow_errors(hass: HomeAssistant, mock_parcel: SimpleNamespace) -> None:
@@ -356,3 +377,33 @@ async def test_a_sign_in_from_another_account_is_refused(
         await hass.async_block_till_done()
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert config_entry.options[CONF_ACCOUNT_TOKEN] == "their-token"
+
+
+async def test_with_nothing_on_its_way_the_kept_packages_tell_the_account(
+    hass: HomeAssistant,
+    mock_parcel: SimpleNamespace,
+    config_entry: MockConfigEntry,
+    deliveries: list,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A list without any of the delivered packages kept on show is another account's."""
+    shoes = "9400111899223197428490"
+    deliveries[:] = [raw(shoes, "usps", "Running shoes", 0)]
+    mock_parcel.web_list.return_value = [{"tracking_number": shoes, "carrier_code": "usps"}]
+    config_entry.add_to_hass(hass)
+    with patch("custom_components.parcel.async_register_panel", new_callable=AsyncMock):
+        assert await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done()
+        coordinator = config_entry.runtime_data
+        deliveries.clear()  # Parcel's API stops listing it; Parcel keeps it
+        await check_until_gone(hass, config_entry, freezer)
+        assert coordinator.active_numbers() == set()
+        assert coordinator.kept_numbers() == {shoes}
+
+        form = {"scan_interval": 5, "package_sensors": True, CONF_ACCOUNT_TOKEN: "their-token"}
+        mock_parcel.web_list.return_value = [
+            {"tracking_number": "1Z999AA19999999999", "carrier_code": "ups", "label": "x"}
+        ]
+        result = await hass.config_entries.options.async_init(config_entry.entry_id)
+        result = await hass.config_entries.options.async_configure(result["flow_id"], form)
+    assert result["errors"] == {CONF_ACCOUNT_TOKEN: "account_token_other_account"}

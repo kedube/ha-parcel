@@ -160,6 +160,21 @@ def lists_any(items: Sequence[Mapping[str, Any]], numbers: Collection[str]) -> b
     return any(web_number(item)[0] in numbers for item in items)
 
 
+def foreign_list(
+    items: Sequence[Mapping[str, Any]], active: Collection[str], kept: Collection[str]
+) -> bool:
+    """Whether a web-app list can't be this account's whole list.
+
+    Every package on its way (active, normalized numbers) is in the account's list.
+    With none on its way, a list that holds packages but none of the delivered ones
+    being kept (kept) is taken as another account's too. Only an empty list, or one
+    when nothing at all is known, can't be told apart, and is trusted.
+    """
+    if active:
+        return not lists_any(items, active)
+    return bool(items) and bool(kept) and not lists_any(items, kept)
+
+
 def delivered_time(
     delivery: Delivery, latest: TrackingEvent | None, observed: datetime | None
 ) -> str | None:

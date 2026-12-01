@@ -1,0 +1,10 @@
+# Keeps the commits the workflows' actions are pinned to up to date.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

@@ -8,6 +8,10 @@ blueprint:
   input:
     arriving_today:
       name: Arriving today sensor
+      description: >
+        Parcel's "Arriving today" sensor. Other Parcel sensors don't count packages
+        this way, and with one of them nothing is ever sent.
+      default: sensor.parcel_arriving_today
       selector:
         entity:
           filter:

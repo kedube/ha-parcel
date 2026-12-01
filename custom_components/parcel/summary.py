@@ -45,7 +45,11 @@ def build_summary(
         # Out for delivery means today, whatever date the carrier gave earlier.
         if delivery.status_code == OUT_FOR_DELIVERY:
             return today
-        return delivery.expected_day(tz)
+        first = delivery.expected_day(tz)
+        # Partway through a range of days ("Nov 16 – Nov 18"), it can still come today.
+        if first is not None and first < today <= (delivery.expected_last_day(tz) or first):
+            return today
+        return first
 
     # Still coming, and not held up: (day, package), earliest first.
     upcoming = [

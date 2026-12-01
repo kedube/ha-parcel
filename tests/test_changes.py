@@ -93,6 +93,24 @@ def test_delivery_time_is_kept_from_the_first_time_it_is_seen() -> None:
     assert known["ups:1"]["delivered_at"] == NOW.isoformat()
 
 
+def test_a_delivery_the_carrier_takes_back_gets_its_new_time() -> None:
+    """Delivered by mistake, back out for delivery, then delivered: the last time counts."""
+    known: dict = {}
+    detect_changes(known, listing(raw("1", "ups", "Lamp", 2)), NOW, announce=False)
+    detect_changes(known, listing(raw("1", "ups", "Lamp", 0)), NOW, announce=True)
+    assert known["ups:1"]["delivered_at"] == NOW.isoformat()
+
+    later = datetime(2026, 11, 19, 9, 0, tzinfo=UTC)
+    changes = detect_changes(known, listing(raw("1", "ups", "Lamp", 4)), later, announce=True)
+    assert kinds(changes) == ["out_for_delivery"]
+    assert known["ups:1"]["delivered_at"] is None
+
+    latest = datetime(2026, 11, 19, 15, 0, tzinfo=UTC)
+    changes = detect_changes(known, listing(raw("1", "ups", "Lamp", 0)), latest, announce=True)
+    assert kinds(changes) == ["delivered"]
+    assert known["ups:1"]["delivered_at"] == latest.isoformat()
+
+
 def test_each_kind_of_trouble_is_needs_attention() -> None:
     known: dict = {}
     detect_changes(known, listing(raw("1", "ups", "Lamp", 2)), NOW, announce=False)

@@ -63,7 +63,7 @@ Parcel's API can add and list packages but can't delete them. To delete from Hom
 
 The sign-in also keeps delivered packages in the panel until they're deleted, as in the Parcel app. Parcel's API stops listing a package about a day after it's delivered. Without the sign-in, the panel can't tell that apart from a delete, so the package goes from the panel then.
 
-1. Sign in at [web.parcelapp.net](https://web.parcelapp.net).
+1. Sign in at [web.parcelapp.net](https://web.parcelapp.net). If you're already signed in, sign out and sign in again: Home Assistant counts the sign-in's year from when you paste it, and one that's been open a while expires sooner.
 2. Open your browser's developer tools:
    - **Chrome or Edge:** View › Developer › Developer Tools, then the **Application** tab › **Cookies** › `https://web.parcelapp.net`.
    - **Safari:** turn on Settings › Advanced › *Show features for web developers*, then Develop › Show Web Inspector › **Storage** › **Cookies**.
@@ -73,9 +73,9 @@ The sign-in also keeps delivered packages in the panel until they're deleted, as
 
 A saved sign-in is never shown again, so the box is empty the next time you open **Configure**; leave it empty to keep what's saved. When it can tell, Home Assistant also checks that the sign-in belongs to the same Parcel account as the API key. To stop deleting from Home Assistant, turn on **Remove the saved web sign-in**. That makes Home Assistant forget it; to cancel the sign-in itself, sign out at web.parcelapp.net.
 
-The sign-in lasts about a year (Parcel doesn't extend it when it's used). Home Assistant checks it once a day: it shows a repair notice about two weeks before it expires, and right away if it stops working early (for example, after signing out of the web app). Repeat these steps to paste the new one. Treat `account_token` like a password: it gives full access to your Parcel account. Parcel doesn't document these web calls, so a change on Parcel's side could stop deleting from working until this integration is updated.
+The sign-in lasts about a year (Parcel doesn't extend it when it's used). Home Assistant checks it once a day: it shows a repair notice about two weeks before it expires, and right away if it stops working early (for example, after signing out of the web app). Repeat these steps to paste the new one, signing out and in again first: an open sign-in keeps its old cookie. Treat `account_token` like a password: it gives full access to your Parcel account. Parcel doesn't document these web calls, so a change on Parcel's side could stop deleting from working until this integration is updated.
 
-How delivered packages are kept: when Parcel's API stops listing a delivered package, Home Assistant keeps showing it as the API last listed it. To see which ones are still in your account, it reads the web app's list of your packages right away, and then about once an hour. A package leaves Home Assistant once two reads, at least 10 minutes apart, both find it gone. Then it fires a `removed` event with the reason `deleted`. If you remove the saved sign-in, kept packages leave the panel without any event, because they weren't deleted.
+How delivered packages are kept: when Parcel's API stops listing a delivered package, Home Assistant keeps showing it as the API last listed it, with its 30 most recent updates. To see which ones are still in your account, it reads the web app's list of your packages right away, and then about once an hour. A package leaves Home Assistant once two reads, at least 10 minutes apart, both find it gone. Then it fires a `removed` event with the reason `deleted`. If you remove the saved sign-in, kept packages leave the panel without any event, because they weren't deleted.
 
 ## Automations
 

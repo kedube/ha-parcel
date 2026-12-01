@@ -306,6 +306,7 @@ def test_command_line(repo: Repo, capsys: pytest.CaptureFixture[str], tmp_path: 
         "manifest_version=0.01",
         "prerelease=true",
         "previous=",
+        "resume=false",
     ]
     manifest = repo.path / "custom_components" / "parcel" / "manifest.json"
     assert release.main(["stamp", "0.01b1", "--manifest", str(manifest)]) == 0
@@ -319,3 +320,57 @@ def test_command_line(repo: Repo, capsys: pytest.CaptureFixture[str], tmp_path: 
 
     assert release.main(["stamp", "one.two"]) == 1
     assert "isn't a version" in capsys.readouterr().err
+
+
+def test_a_release_tagged_but_never_published_is_finished_first() -> None:
+    """The tag went out but the GitHub release didn't (or stayed a draft)."""
+    tags = ["0.07", "0.08", "0.09"]
+    assert release.unpublished_release(tags, {"0.07", "0.08"}) == Version(0, 9)
+    assert release.unpublished_release(tags, set(tags)) is None
+    # An older release taken down on purpose stays down.
+    assert release.unpublished_release(tags, {"0.07", "0.09"}) is None
+    # A minor released while a major beta is out.
+    assert release.unpublished_release(["0.37", "1.00b1", "0.38"], {"0.37", "1.00b1"}) == Version(
+        0, 38
+    )
+    # Betas count too, and the oldest goes first.
+    assert release.unpublished_release(["0.09", "0.10b1", "0.10b2"], {"0.09"}) == Version(0, 10, 1)
+    assert release.unpublished_release([], set()) is None
+
+
+def test_command_line_finishes_an_unpublished_release(
+    repo: Repo,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    assert repo.release("minor") == "0.01"
+    repo.commit("Add a morning briefing")
+    published = tmp_path / "published.txt"
+    capsys.readouterr()
+
+    published.write_text("")
+    assert release.main(["next", "minor", "--published", str(published)]) == 0
+    printed = capsys.readouterr()
+    assert printed.out.splitlines()[0] == "version=0.01"
+    assert "resume=true" in printed.out.splitlines()
+    assert "0.01 was tagged but not published" in printed.err
+
+    published.write_text("0.01\n")
+    assert release.main(["next", "minor", "--published", str(published)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "version=0.02"
+    assert "resume=false" in lines
+
+
+def test_tags_come_in_the_same_order_whatever_gits_settings(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person's tag.sort setting mustn't change what the script reads."""
+    for tag in ("0.02", "0.01", "0.02b1"):
+        repo.git("tag", tag)
+    config = repo.path / "gitconfig"
+    config.write_text("[tag]\n\tsort = -version:refname\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    assert release.git_tags() == ["0.01", "0.02", "0.02b1"]

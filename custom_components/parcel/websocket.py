@@ -12,7 +12,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import translation
 
-from .accounts import coordinators_for, may_change, one_coordinator
+from .accounts import async_refresh_all, coordinators_for, may_change, one_coordinator
 from .carriers import CarrierRegistry
 from .const import DATA_CARRIERS, DATA_SUBSCRIBERS, DOMAIN, MAX_NAME_LENGTH, MAX_NUMBER_LENGTH
 from .models import CARRIER_PATTERNS
@@ -60,13 +60,18 @@ async def _message(hass: HomeAssistant, err: HomeAssistantError) -> str:
 def ws_subscribe(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Stream package data to the panel until it closes."""
+    """Stream package data to the panel until it closes.
+
+    Each panel is also told whether its person may change packages, so it can leave
+    out what they can't do.
+    """
     subscribers: set[Callable[[dict[str, Any]], None]] = hass.data.setdefault(
         DATA_SUBSCRIBERS, set()
     )
 
     @callback
     def send(payload: dict[str, Any]) -> None:
+        payload = {**payload, "can_change": may_change(hass, connection.user)}
         connection.send_message(websocket_api.event_message(msg["id"], payload))
 
     @callback
@@ -86,12 +91,11 @@ def ws_subscribe(
 async def ws_refresh(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Check Parcel now."""
+    """Check Parcel now (every account, when none is named)."""
     if _refused(hass, connection, msg):
         return
     try:
-        for coordinator in coordinators_for(hass, msg.get("entry_id")):
-            await coordinator.async_manual_refresh()
+        await async_refresh_all(coordinators_for(hass, msg.get("entry_id")))
     except HomeAssistantError as err:
         connection.send_error(msg["id"], "refresh_failed", await _message(hass, err))
         return

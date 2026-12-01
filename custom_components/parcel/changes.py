@@ -154,7 +154,11 @@ def detect_changes(
         old_status = previous.get("status")
         previous["description"] = delivery.description
         if old_status != delivery.status_code:
-            if delivery.status_code == DELIVERED and not previous.get("delivered_at"):
+            if delivery.status_code != DELIVERED:
+                # Carriers sometimes take a "delivered" back (a scan at the wrong
+                # address, say); when it's delivered again, that's the time that counts.
+                previous["delivered_at"] = None
+            elif not previous.get("delivered_at"):
                 previous["delivered_at"] = delivered_time(delivery, latest, now)
             kind = STATUS_EVENTS.get(delivery.status_code, EVENT_UPDATE)
             changes.append(Change(kind, delivery, old_status))

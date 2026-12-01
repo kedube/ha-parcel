@@ -34,7 +34,7 @@
     "step": {
       "init": {
         "title": "Parcel options",
-        "description": "**Deleting packages:** Parcel's API can't delete, so Home Assistant uses your Parcel web sign-in for that. Sign in at [web.parcelapp.net]({web_url}), copy the `account_token` cookie from your browser's developer tools, and paste it below. It lasts about a year. [Step-by-step help]({docs_url})",
+        "description": "**Deleting packages:** Parcel's API can't delete, so Home Assistant uses your Parcel web sign-in for that. Sign in at [web.parcelapp.net]({web_url}) (if you're already signed in, sign out and in again, so the sign-in is new), copy the `account_token` cookie from your browser's developer tools, and paste it below. It lasts about a year. [Step-by-step help]({docs_url})",
         "data": {
           "scan_interval": "Check for updates every",
           "package_sensors": "Create a sensor for each package",
@@ -54,7 +54,7 @@
       "cannot_connect": "Couldn't reach Parcel. Check the internet connection and try again.",
       "rate_limited": "Parcel asked Home Assistant to slow down. Try again in a few minutes.",
       "unknown": "Something unexpected happened. The logs have details.",
-      "account_token_other_account": "This sign-in is for a different Parcel account: none of this account's packages on their way are in it. Sign in at web.parcelapp.net with the account this API key belongs to, and copy its account_token."
+      "account_token_other_account": "This sign-in is for a different Parcel account: none of this account's packages are in it. Sign in at web.parcelapp.net with the account this API key belongs to, and copy its account_token."
     }
   },
   "entity": {
@@ -290,7 +290,7 @@
     },
     "web_sign_in_expiring": {
       "title": "Parcel web sign-in expires soon",
-      "description": "The Parcel web sign-in for **{title}** expires in about {days} days. Deleting packages keeps working until then. When you have a minute, sign in at web.parcelapp.net, copy the new `account_token` cookie, and paste it in **Settings › Devices & services › Parcel › Configure**."
+      "description": "The Parcel web sign-in for **{title}** expires in about {days} days. Deleting packages keeps working until then. When you have a minute, sign out at web.parcelapp.net and sign in again (a sign-in that's still open keeps its old cookie), copy the new `account_token` cookie, and paste it in **Settings › Devices & services › Parcel › Configure**."
     }
   }
 }

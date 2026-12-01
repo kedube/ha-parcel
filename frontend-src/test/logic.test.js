@@ -16,6 +16,7 @@ import {
   dayName,
   detectCarriers,
   etaFor,
+  expectedDay,
   groupOf,
   grouped,
   guessIcon,
@@ -128,7 +129,7 @@ test('each package lands in the right section', () => {
     // 11 PM in New York on the 16th is already the 17th in UTC; it is still today here.
     [pkg({ etaStart: at('2026-11-17T04:00:00Z') }), 'today'],
   ];
-  for (const [item, group] of cases) assert.equal(groupOf(item, today, fmt), group, item.description);
+  for (const [item, group] of cases) assert.equal(groupOf(item, view), group, item.description);
 });
 
 test('sections are sorted by arrival, delivered ones newest first', () => {
@@ -137,7 +138,7 @@ test('sections are sorted by arrival, delivered ones newest first', () => {
   const anyTime = pkg({ description: 'Any time', etaDate: today });
   const older = pkg({ description: 'Older', status: 'delivered', deliveredAt: at('2026-11-14T15:00:00Z') });
   const newer = pkg({ description: 'Newer', status: 'delivered', deliveredAt: at('2026-11-16T12:00:00Z') });
-  const g = grouped([late, older, anyTime, newer, early], today, fmt);
+  const g = grouped([late, older, anyTime, newer, early], view);
   assert.deepEqual(g.today.map((d) => d.description), ['Any time', 'Early window', 'Late window']);
   assert.deepEqual(g.delivered.map((d) => d.description), ['Newer', 'Older']);
   assert.deepEqual(Object.keys(g).sort(), ['attention', ...ORDER].sort());
@@ -227,7 +228,7 @@ test('the top card sums up today', () => {
   const tomorrow = pkg({ description: 'Shoes', etaDate: '2026-11-17' });
   const missed = pkg({ status: 'failed_attempt' });
 
-  const busy = heroModel(grouped([timed, anyTime, done, tomorrow, missed], today, fmt), view);
+  const busy = heroModel(grouped([timed, anyTime, done, tomorrow, missed], view), view);
   assert.equal(busy.kind, 'today');
   assert.equal(busy.count, 2);
   assert.equal(busy.sub, 'Expected between 1 and 4 PM. 1 already delivered today.');
@@ -237,13 +238,13 @@ test('the top card sums up today', () => {
     [1, 'delivered today', 'sec-delivered'],
   ]);
 
-  const allIn = heroModel(grouped([done], today, fmt), view);
+  const allIn = heroModel(grouped([done], view), view);
   assert.deepEqual([allIn.kind, allIn.sub, allIn.color], ['delivered', '1 package delivered today.', '--st-delivered']);
 
-  const quiet = heroModel(grouped([tomorrow], today, fmt), view);
+  const quiet = heroModel(grouped([tomorrow], view), view);
   assert.deepEqual([quiet.kind, quiet.sub], ['none', 'Next up: Shoes, tomorrow.']);
-  assert.equal(heroModel(grouped([pkg({})], today, fmt), view).sub, 'Your packages are on their way.');
-  assert.equal(heroModel(grouped([anyTime], today, fmt), view).sub, 'The carriers haven’t shared delivery times yet.');
+  assert.equal(heroModel(grouped([pkg({})], view), view).sub, 'Your packages are on their way.');
+  assert.equal(heroModel(grouped([anyTime], view), view).sub, 'The carriers haven’t shared delivery times yet.');
 });
 
 test('the day is drawn to scale, and close stops get lanes of their own', () => {
@@ -379,3 +380,53 @@ test('small words', () => {
   assert.equal(dayName(fmt, '2026-11-19', today, false), 'Thu');
   assert.equal(dayName(fmt, '2026-11-30', today), 'Mon, Nov 30');
 });
+
+test('a range of days is late only once it is over, and today while it lasts', () => {
+  const ranged = (first, last) => pkg({ etaDate: first, etaDateEnd: last });
+  const st = (d) => statusOf(d);
+
+  const coming = ranged('2026-11-18', '2026-11-20');
+  assert.equal(groupOf(coming, view), 'week');
+  assert.deepEqual(badgeOf(coming, st(coming), view), { main: 'Wed', sub: 'to Fri' });
+  assert.equal(etaFor(coming, st(coming), view).sub, 'It could come any day until Friday.');
+
+  const lasting = ranged('2026-11-14', '2026-11-18');
+  assert.equal(expectedDay(lasting, view), today);
+  assert.equal(groupOf(lasting, view), 'today');
+  assert.deepEqual(badgeOf(lasting, st(lasting), view), { main: 'Today', sub: 'or by Wed' });
+  assert.equal(etaFor(lasting, st(lasting), view).main, 'Arriving today');
+
+  const over = ranged('2026-11-12', '2026-11-14');
+  assert.equal(groupOf(over, view), 'late');
+  assert.deepEqual(badgeOf(over, st(over), view), { main: 'Late', sub: 'was due Nov 14' });
+  assert.equal(etaFor(over, st(over), view).main, 'Expected Saturday');
+});
+
+test('out for delivery means today, whatever an earlier estimate said', () => {
+  const st = (d) => statusOf(d);
+  const staleDay = pkg({ status: 'out_for_delivery', etaDate: '2026-11-13' });
+  assert.equal(groupOf(staleDay, view), 'today');
+  assert.deepEqual(badgeOf(staleDay, st(staleDay), view), { main: 'Today', sub: 'any time' });
+  assert.equal(etaFor(staleDay, st(staleDay), view).main, 'Arriving today');
+
+  // Yesterday's window says nothing about today: no times, and no pin at midnight.
+  const staleWindow = pkg({ status: 'out_for_delivery', etaStart: at('2026-11-15T18:00:00Z'), etaEnd: at('2026-11-15T21:00:00Z') });
+  assert.deepEqual(badgeOf(staleWindow, st(staleWindow), view), { main: 'Today', sub: 'any time' });
+  assert.equal(etaFor(staleWindow, st(staleWindow), view).sub, 'No time window from the carrier.');
+  const road = roadLayout([staleWindow], [], view);
+  assert.deepEqual(road.pins, []);
+  assert.deepEqual(road.anytime, [staleWindow]);
+  const hero = heroModel(grouped([staleWindow], view), view);
+  assert.equal(hero.sub, 'The carriers haven’t shared delivery times yet.');
+});
+
+test('a day without a time is compared with today at home, while times follow the person', () => {
+  // Travelling: it's already the 17th where the person is, still the 16th at home.
+  const away = { fmt, today: '2026-11-17', homeToday: today, now };
+  const dayOnly = pkg({ etaDate: today });
+  assert.equal(groupOf(dayOnly, away), 'today');
+  assert.deepEqual(badgeOf(dayOnly, statusOf(dayOnly), away), { main: 'Today', sub: 'any time' });
+  const timed = pkg({ etaStart: at('2026-11-17T18:00:00Z'), etaEnd: at('2026-11-17T21:00:00Z') });
+  assert.equal(groupOf(timed, away), 'today');
+});
+

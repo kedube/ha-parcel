@@ -15,7 +15,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.service import verify_domain_control
 
-from .accounts import coordinators_for, one_coordinator
+from .accounts import async_refresh_all, coordinators_for, one_coordinator
 from .const import DOMAIN, MAX_NAME_LENGTH, MAX_NUMBER_LENGTH
 
 SERVICE_ADD = "add_package"
@@ -83,8 +83,7 @@ async def _async_refresh(call: ServiceCall) -> None:
     coordinators = coordinators_for(call.hass, call.data.get(ATTR_ENTRY))
     if not coordinators:
         raise ServiceValidationError(translation_domain=DOMAIN, translation_key="not_set_up")
-    for coordinator in coordinators:
-        await coordinator.async_manual_refresh()
+    await async_refresh_all(coordinators)
 
 
 @callback

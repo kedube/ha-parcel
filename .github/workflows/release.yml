@@ -32,7 +32,8 @@ on:
 permissions:
   contents: read
 
-# One release at a time; a second one waits for the first to finish.
+# One release at a time; a second one waits for the first to finish. GitHub keeps
+# only one waiting run, so starting a third cancels the second.
 concurrency:
   group: release
   cancel-in-progress: false
@@ -50,9 +51,11 @@ jobs:
       manifest_version: ${{ steps.next.outputs.manifest_version }}
       prerelease: ${{ steps.next.outputs.prerelease }}
       previous: ${{ steps.next.outputs.previous }}
+      resume: ${{ steps.next.outputs.resume }}
     steps:
+      # The full ref, so a tag that happens to be named like the branch doesn't pass.
       - name: Releases are made from the default branch
-        if: ${{ !inputs.dry_run && github.ref_name != github.event.repository.default_branch }}
+        if: ${{ !inputs.dry_run && github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           REF_NAME: ${{ github.ref_name }}
@@ -60,26 +63,54 @@ jobs:
           echo "::error::Run this workflow on ${DEFAULT_BRANCH}, not ${REF_NAME}. (A preview can run on any branch.)"
           exit 1
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # the release tags decide the next version
 
+      # The Python the tests run on, not whatever the runner has.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      # A run that waited for another release, or a second click, would otherwise run
+      # every check and only be refused at the push.
+      - name: Stop if the branch has moved on since this run started
+        if: ${{ !inputs.dry_run }}
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$(git rev-parse "origin/${DEFAULT_BRANCH}")" != "$GITHUB_SHA" ]; then
+            echo "::error::${DEFAULT_BRANCH} has changed since this run started (another release, or new commits). Start a new run."
+            exit 1
+          fi
+
+      # A release whose tag was pushed but whose GitHub release never appeared (or was
+      # left a draft) is finished first, instead of being skipped over.
       - name: Work out the version
         id: next
         env:
           RELEASE_TYPE: ${{ inputs.release_type }}
-        run: python3 scripts/release.py next "$RELEASE_TYPE"
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release list --limit 1000 --json tagName,isDraft --jq '.[] | select(.isDraft | not) | .tagName' > "${RUNNER_TEMP}/published.txt"
+          python3 scripts/release.py next "$RELEASE_TYPE" --published "${RUNNER_TEMP}/published.txt"
 
       - name: Summary
         env:
           VERSION: ${{ steps.next.outputs.version }}
           MANIFEST_VERSION: ${{ steps.next.outputs.manifest_version }}
           PREVIOUS: ${{ steps.next.outputs.previous }}
+          RESUME: ${{ steps.next.outputs.resume }}
           RELEASE_TYPE: ${{ inputs.release_type }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           {
-            if [ "$DRY_RUN" = "true" ]; then
+            if [ "$RESUME" = "true" ]; then
+              echo "## Finishing ${VERSION}"
+              echo
+              echo "${VERSION} was tagged, but its GitHub release wasn't published. This run publishes it; run the workflow again for the ${RELEASE_TYPE} release you asked for."
+            elif [ "$DRY_RUN" = "true" ]; then
               echo "## Preview of ${VERSION}"
               echo
               echo "Nothing will be published."
@@ -110,9 +141,13 @@ jobs:
       PRERELEASE: ${{ needs.plan.outputs.prerelease }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # the release notes list the commits since the last release
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
 
       - name: Set the version and tag it
         id: tag
@@ -120,8 +155,9 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           if git rev-parse --quiet --verify "refs/tags/${VERSION}" >/dev/null; then
-            # Only when this job is re-run after it failed part-way: the tag was
-            # already pushed, so carry on from it instead of releasing twice.
+            # Only when the tag was already pushed: this job is re-run after it failed
+            # part-way, or the plan is finishing that release. Carry on from the tag
+            # instead of releasing twice.
             echo "Tag ${VERSION} is already there; picking up from it."
             git checkout --quiet --detach "refs/tags/${VERSION}"
             echo "pushed=true" >> "$GITHUB_OUTPUT"
@@ -160,7 +196,7 @@ jobs:
 
       - name: Keep the preview files
         if: ${{ inputs.dry_run }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-preview-${{ needs.plan.outputs.version }}
           path: ${{ runner.temp }}/release
@@ -180,16 +216,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          if gh release view "$VERSION" >/dev/null 2>&1; then
-            echo "Release ${VERSION} is already published."
+          if [ "$PRERELEASE" = "true" ]; then
+            kind=(--prerelease --latest=false)
           else
-            flags=(--title "$VERSION" --notes-file "${RUNNER_TEMP}/release/release-notes.md" --verify-tag)
-            if [ "$PRERELEASE" = "true" ]; then
-              flags+=(--prerelease --latest=false)
-            else
-              flags+=(--latest)
-            fi
-            gh release create "$VERSION" "${RUNNER_TEMP}/release/parcel.zip" "${flags[@]}"
+            kind=(--latest)
+          fi
+          draft=$(gh release view "$VERSION" --json isDraft --jq .isDraft 2>/dev/null || echo none)
+          if [ "$draft" = "false" ]; then
+            echo "Release ${VERSION} is already published."
+          elif [ "$draft" = "true" ]; then
+            # Left a draft by an interrupted upload: finish it rather than skip it.
+            gh release upload "$VERSION" "${RUNNER_TEMP}/release/parcel.zip" --clobber
+            gh release edit "$VERSION" --draft=false --title "$VERSION" \
+              --notes-file "${RUNNER_TEMP}/release/release-notes.md" "${kind[@]}"
+          else
+            gh release create "$VERSION" "${RUNNER_TEMP}/release/parcel.zip" --verify-tag \
+              --title "$VERSION" --notes-file "${RUNNER_TEMP}/release/release-notes.md" "${kind[@]}"
           fi
           {
             echo "## Released ${VERSION}"

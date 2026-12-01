@@ -191,9 +191,16 @@ class ParcelPackagesPanel extends LitElement {
     // this integration has loaded, and a repeat the library makes then fails without
     // telling anyone. _onReconnect subscribes afresh instead, and a failure is retried
     // on the 30-second tick.
-    this._unsub = connection
+    let ended = false;
+    const subscription = connection
       .subscribeMessage(
         (payload) => {
+          if (this._unsub !== subscription) {
+            // An older subscription that outlived the one replacing it: end it once.
+            if (!ended) subscription.then((unsub) => unsub?.()).catch(() => {});
+            ended = true;
+            return;
+          }
           this._subError = '';
           this._payload = payload;
         },
@@ -201,9 +208,14 @@ class ParcelPackagesPanel extends LitElement {
         { resubscribe: false },
       )
       .catch((err) => {
-        this._subError = err?.message || 'Couldn’t load packages';
-        this._unsub = undefined;
+        // Only the current attempt speaks for the panel; a replaced one just ends.
+        if (this._unsub === subscription) {
+          this._subError = err?.message || 'Couldn’t load packages';
+          this._unsub = undefined;
+        }
+        return undefined;
       });
+    this._unsub = subscription;
   }
 
   /** The connection came back: the old subscription ended with the old connection. */
@@ -224,6 +236,11 @@ class ParcelPackagesPanel extends LitElement {
 
   get _entries() {
     return this._payload?.entries || [];
+  }
+
+  /** Whether this person may add, delete and check packages, or change icons. */
+  get _canChange() {
+    return this._payload?.can_change !== false;
   }
 
   get _iconChoices() {
@@ -264,9 +281,22 @@ class ParcelPackagesPanel extends LitElement {
     }
   }
 
-  /** Put focus back where it was once the page behind a dialog can take it again. */
-  _restoreFocus(target) {
-    this.updateComplete.then(() => target?.focus?.());
+  /**
+   * Put focus back where it was once the page behind a dialog can take it again. When
+   * that has gone (the package was deleted, say), the next target is tried, and then
+   * the Add button or the first button in the header.
+   */
+  _restoreFocus(...targets) {
+    this.updateComplete.then(() => {
+      const candidates = [...targets, this.renderRoot.querySelector('.fab'), this.renderRoot.querySelector('.appbar button')];
+      candidates.find((el) => el?.isConnected && el.getClientRects().length > 0)?.focus();
+    });
+  }
+
+  /** What has focus now, to go back to later. For a card's menu, which closes, its ⋮ button. */
+  _focusOrigin() {
+    const active = this.renderRoot.activeElement || document.activeElement;
+    return active?.closest?.('.menu') ? active.closest('.pkg')?.querySelector('.kebab') : active;
   }
 
   // ---------------------------------------------------------------- actions
@@ -309,7 +339,7 @@ class ParcelPackagesPanel extends LitElement {
   }
 
   _openDetails(d, opts = {}) {
-    this._lastFocus = this.renderRoot.activeElement || document.activeElement;
+    this._lastFocus = this._focusOrigin();
     this._menuFor = null;
     this._selectedUid = d.uid;
     this._showAllEvents = false;
@@ -323,7 +353,7 @@ class ParcelPackagesPanel extends LitElement {
   }
 
   _askDelete(d) {
-    this._confirmFocus = this.renderRoot.activeElement || document.activeElement;
+    this._confirmFocus = this._focusOrigin();
     this._menuFor = null;
     this._confirmFor = d;
     // Start on the safe choice.
@@ -347,6 +377,9 @@ class ParcelPackagesPanel extends LitElement {
     } finally {
       this._deleting = false;
       this._confirmFor = null;
+      // Back to what opened the question; if that went with the package, to what
+      // opened its details, or else nearby.
+      this._restoreFocus(this._confirmFocus, this._lastFocus);
     }
   }
 
@@ -377,8 +410,12 @@ class ParcelPackagesPanel extends LitElement {
   async _loadCarriers() {
     try {
       const result = await this.hass.callWS({ type: 'parcel/carriers' });
+      if (!Object.keys(result.carriers || {}).length) {
+        // Parcel's list couldn't be downloaded and none was saved: ask again later.
+        throw new Error('Parcel’s list of carriers couldn’t be loaded. Select the carrier box to try again.');
+      }
       this._carriers = {
-        list: result.carriers || {},
+        list: result.carriers,
         suggested: result.suggested || [],
         detect: compileRules(result.detect, ''),
       };
@@ -388,7 +425,7 @@ class ParcelPackagesPanel extends LitElement {
   }
 
   _openAdd() {
-    this._lastFocus = this.renderRoot.activeElement || document.activeElement;
+    this._lastFocus = this._focusOrigin();
     this._menuFor = null;
     this._form = { ...this._blankForm(), entryId: this._entries[0]?.entry_id || '' };
     this._addOpen = true;
@@ -397,6 +434,8 @@ class ParcelPackagesPanel extends LitElement {
   }
 
   _closeAdd() {
+    // While adding, the answer is still to come and belongs in this form.
+    if (this._form.submitting) return;
     this._addOpen = false;
     this._restoreFocus(this._lastFocus);
   }
@@ -449,6 +488,7 @@ class ParcelPackagesPanel extends LitElement {
       this._query = '';
       this._showToast(`Now tracking “${name}”. The first update usually takes a few minutes.`);
       this.updateComplete.then(() => this._scrollTo('sec-new'));
+      this._restoreFocus(this._lastFocus);
     } catch (err) {
       this._setForm({ submitting: false, error: err?.message || 'Couldn’t add the package' });
     }
@@ -460,12 +500,12 @@ class ParcelPackagesPanel extends LitElement {
     if (!this._fmt) this._fmt = makeFormat(this.hass);
     const now = new Date();
     const today = this._fmt.ymd(now);
-    const view = { fmt: this._fmt, today, now, roadWidth: this._roadWidth };
+    const view = { fmt: this._fmt, today, homeToday: this._fmt.homeYmd(now), now, roadWidth: this._roadWidth };
     const showMenu = this.narrow || this.hass?.dockedSidebar === 'always_hidden';
     const entries = this._entries;
     const updatedAt = entries.map((e) => toDate(e.updated_at)).filter(Boolean).sort((a, b) => b - a)[0];
     const searching = this._query.trim().length > 0;
-    const g = grouped(this._items, today, this._fmt);
+    const g = grouped(this._items, view);
     const selected = this._selectedUid ? this._items.find((d) => d.uid === this._selectedUid) : null;
     // While a dialog is open, the page behind it can't be reached with the keyboard.
     const behind = Boolean(selected || this._addOpen || this._confirmFor);
@@ -502,7 +542,9 @@ class ParcelPackagesPanel extends LitElement {
             : html`<button class="icon-btn" aria-label="Search packages" title="Search packages" @click=${this._openSearch}>${uiIcon(ICON.search)}</button>`}
           ${updatedAt ? html`<span class="updated" title="Home Assistant checks Parcel every few minutes. Parcel allows 20 checks an hour.">
             ${this._refreshing ? 'Checking…' : `Updated ${ago(updatedAt, now)}`}</span>` : nothing}
-          <button class="icon-btn ${this._refreshing ? 'spin' : ''}" aria-label="Check Parcel for updates" title="Check Parcel for updates" @click=${this._refresh}>${uiIcon(ICON.refresh)}</button>
+          ${this._canChange
+            ? html`<button class="icon-btn ${this._refreshing ? 'spin' : ''}" aria-label="Check Parcel for updates" title="Check Parcel for updates" @click=${this._refresh}>${uiIcon(ICON.refresh)}</button>`
+            : nothing}
         </div>
       </header>
       <main class="main" ?inert=${behind}>
@@ -513,7 +555,7 @@ class ParcelPackagesPanel extends LitElement {
         ${paused.map((e) => html`<div class="banner info" role="status">${uiIcon(ICON.info)}<span>${entries.length > 1 ? `${e.title}: ` : ''}Parcel asked Home Assistant to slow down. This is the last update it has; it will check again around ${this._fmt.time(toDate(e.paused_until))}.</span></div>`)}
         ${body}
       </main>
-      ${entries.length ? html`<button class="fab" ?inert=${behind} @click=${this._openAdd}>${uiIcon(ICON.plus)}<span>Add package</span></button>` : nothing}
+      ${entries.length && this._canChange ? html`<button class="fab" ?inert=${behind} @click=${this._openAdd}>${uiIcon(ICON.plus)}<span>Add package</span></button>` : nothing}
       ${selected ? this._renderSheet(selected, view) : nothing}
       ${this._addOpen ? this._renderAdd() : nothing}
       ${this._confirmFor ? this._renderConfirm() : nothing}
@@ -669,8 +711,10 @@ class ParcelPackagesPanel extends LitElement {
       ${menuOpen
         ? html`<div class="menu" role="menu" @click=${(e) => e.stopPropagation()}>
             <button role="menuitem" @click=${() => { this._menuFor = null; this._copy(d.trackingNumber); }}>${uiIcon(ICON.copy, 'sm')}Copy tracking number</button>
-            <button role="menuitem" @click=${() => this._openDetails(d, { icons: true })}>${uiIcon(ICON.shape, 'sm')}Change icon</button>
-            <button role="menuitem" class="danger" @click=${() => this._askDelete(d)}>${uiIcon(ICON.delete, 'sm')}Delete…</button>
+            ${this._canChange
+              ? html`<button role="menuitem" @click=${() => this._openDetails(d, { icons: true })}>${uiIcon(ICON.shape, 'sm')}Change icon</button>
+                <button role="menuitem" class="danger" @click=${() => this._askDelete(d)}>${uiIcon(ICON.delete, 'sm')}Delete…</button>`
+              : nothing}
           </div>`
         : nothing}
     </article>`;
@@ -726,9 +770,11 @@ class ParcelPackagesPanel extends LitElement {
                 <button class="icon-btn tiny" aria-label="Copy tracking number" title="Copy tracking number" @click=${() => this._copy(d.trackingNumber)}>${uiIcon(ICON.copy, 'xs')}</button></span></div>
               ${multiple ? html`<div class="fact"><span class="fk">Parcel account</span><span class="fv">${d.entryTitle}</span></div>` : nothing}
               <div class="fact"><span class="fk">Icon · ${d.iconSource === 'user' ? 'your choice' : 'matched to the name'}</span><span class="fv">
-                <button class="btn text sm" @click=${() => { this._iconsOpen = !this._iconsOpen; }}>${itemIcon(d.icon, 'sm')}${this._iconsOpen ? 'Done' : 'Change'}</button></span></div>
+                ${this._canChange
+                  ? html`<button class="btn text sm" @click=${() => { this._iconsOpen = !this._iconsOpen; }}>${itemIcon(d.icon, 'sm')}${this._iconsOpen ? 'Done' : 'Change'}</button>`
+                  : itemIcon(d.icon, 'sm')}</span></div>
             </div>
-            ${this._iconsOpen
+            ${this._iconsOpen && this._canChange
               ? html`<div class="icon-row" role="group" aria-label="Choose an icon" style="margin-top: 12px">
                   ${this._iconChoices.map((name) => html`<button class="ic-choice" aria-pressed=${String(name === d.icon)} aria-label=${ICON_LABELS[name] || name} title=${ICON_LABELS[name] || name}
                     @click=${() => this._setIcon(d, name)}>${itemIcon(name, 'sm')}</button>`)}
@@ -739,7 +785,7 @@ class ParcelPackagesPanel extends LitElement {
         </div>
         <div class="sheet-foot">
           <button class="btn tonal" @click=${() => this._copy(d.trackingNumber)}>${uiIcon(ICON.copy, 'sm')}Copy number</button>
-          <button class="btn danger-text" @click=${() => this._askDelete(d)}>${uiIcon(ICON.delete, 'sm')}Delete</button>
+          ${this._canChange ? html`<button class="btn danger-text" @click=${() => this._askDelete(d)}>${uiIcon(ICON.delete, 'sm')}Delete</button>` : nothing}
         </div>
       </aside>`;
   }
@@ -772,8 +818,10 @@ class ParcelPackagesPanel extends LitElement {
     return html`<section class="empty">
       <div class="empty-art" aria-hidden="true"><span class="halo"></span><span class="halo two"></span><span class="box">${uiIcon(ICON.empty)}</span></div>
       <h2>No packages on the way</h2>
-      <p>Paste a tracking number to start following a delivery. Packages you add in the Parcel app show up here too.</p>
-      <button class="btn filled lg" @click=${this._openAdd}>${uiIcon(ICON.plus, 'sm')}Add a package</button>
+      ${this._canChange
+        ? html`<p>Paste a tracking number to start following a delivery. Packages you add in the Parcel app show up here too.</p>
+          <button class="btn filled lg" @click=${this._openAdd}>${uiIcon(ICON.plus, 'sm')}Add a package</button>`
+        : html`<p>Packages added in the Parcel app show up here.</p>`}
     </section>`;
   }
 
@@ -784,9 +832,13 @@ class ParcelPackagesPanel extends LitElement {
       <label for="f-carrier">Carrier</label>
       <div class="combo-wrap">
         <input id="f-carrier" class="input" role="combobox" aria-expanded=${String(f.carrierOpen)} aria-controls="carrier-list" aria-autocomplete="list" autocomplete="off"
-          placeholder=${total ? `Search ${total} carriers` : 'Loading carriers…'}
+          aria-activedescendant=${f.carrierOpen && options.items.length ? `carrier-opt-${Math.min(f.active, options.items.length - 1)}` : nothing}
+          placeholder=${total ? `Search ${total} carriers` : this._carriers?.error ? 'Carriers couldn’t load' : 'Loading carriers…'}
           .value=${f.carrierOpen ? f.carrierQuery : info?.name ?? ''}
-          @focus=${() => this._setForm({ carrierOpen: true, carrierQuery: '', active: 0 })}
+          @focus=${() => {
+            if (this._carriers?.error) this._loadCarriers();
+            this._setForm({ carrierOpen: true, carrierQuery: '', active: 0 });
+          }}
           @blur=${() => this._setForm({ carrierOpen: false })}
           @input=${(e) => this._setForm({ carrierQuery: e.target.value, carrierOpen: true, active: 0 })}
           @keydown=${(e) => this._onComboKey(e, options)}>
@@ -797,7 +849,7 @@ class ParcelPackagesPanel extends LitElement {
             ${options.items.length
               ? options.items.map(
                   (o, i) => html`${o.heading ? html`<div class="opt-head">${o.heading}</div>` : nothing}
-                    <div class="opt" role="option" aria-selected=${String(i === f.active)} @click=${() => this._pickCarrier(o.code)}><span>${o.name}</span><span class="code">${o.code}</span></div>`,
+                    <div class="opt" id="carrier-opt-${i}" role="option" aria-selected=${String(i === f.active)} @click=${() => this._pickCarrier(o.code)}><span>${o.name}</span><span class="code">${o.code}</span></div>`,
                 )
               : html`<div class="opt-empty">${total ? `No carrier matches “${f.carrierQuery}”.` : this._carriers?.error || 'Loading carriers…'}</div>`}
             ${options.more ? html`<div class="opt-empty">Type to search ${options.more} more.</div>` : nothing}
@@ -831,7 +883,7 @@ class ParcelPackagesPanel extends LitElement {
       <form class="dialog" role="dialog" aria-modal="true" aria-labelledby="add-title" novalidate @submit=${(e) => this._submitAdd(e, ctx)}>
         <header>
           <div><h2 id="add-title">Add a package</h2><p class="dsub">Paste a tracking number and give it a name.</p></div>
-          <button type="button" class="icon-btn" aria-label="Close" @click=${this._closeAdd}>${uiIcon(ICON.close)}</button>
+          <button type="button" class="icon-btn" aria-label="Close" ?disabled=${f.submitting} @click=${this._closeAdd}>${uiIcon(ICON.close)}</button>
         </header>
         <div class="form">
           ${f.error ? html`<div class="form-error" role="alert">${uiIcon(ICON.warn, 'sm')}<span>${f.error}</span></div>` : nothing}
@@ -843,7 +895,7 @@ class ParcelPackagesPanel extends LitElement {
             : nothing}
           <div class="field">
             <label for="f-number">${extra?.number || 'Tracking number'}</label>
-            <input id="f-number" class="input xl mono" autocomplete="off" autocapitalize="characters" spellcheck="false"
+            <input id="f-number" class="input xl mono" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="100"
               placeholder="1Z 999 AA1 01 2345 6784" .value=${f.number}
               @input=${(e) => this._setForm({ number: e.target.value, carrier: '', carrierEditing: false, extra: '', error: '' })}>
           </div>
@@ -886,7 +938,7 @@ class ParcelPackagesPanel extends LitElement {
         </div>
         <footer>
           <span class="quota" title="Parcel allows 20 new packages a day through its API, rejected tries included.">${addsLeft} of ${entry?.adds_limit ?? 20} adds left today</span>
-          <button type="button" class="btn text" @click=${this._closeAdd}>Cancel</button>
+          <button type="button" class="btn text" ?disabled=${f.submitting} @click=${this._closeAdd}>Cancel</button>
           <button type="submit" class="btn filled" ?disabled=${!ok || f.submitting}>${f.submitting ? 'Adding…' : 'Start tracking'}</button>
         </footer>
       </form>`;

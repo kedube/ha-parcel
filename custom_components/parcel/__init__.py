@@ -19,7 +19,13 @@ from homeassistant.helpers.typing import ConfigType
 
 from .api import ParcelClient, ParcelWebClient
 from .carriers import CarrierRegistry
-from .const import CONF_ACCOUNT_TOKEN, CONF_PACKAGE_ID_SECRET, DATA_CARRIERS, DOMAIN
+from .const import (
+    CONF_ACCOUNT_TOKEN,
+    CONF_PACKAGE_ID_SECRET,
+    DATA_CARRIERS,
+    DATA_KEY_CHECKS,
+    DOMAIN,
+)
 from .coordinator import ParcelConfigEntry, ParcelCoordinator
 from .entity import PACKAGE_PREFIX, device_info, package_id
 from .panel import async_notify_panel, async_register_panel, async_unregister_panel
@@ -96,6 +102,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ParcelConfigEntry) -> bo
     carriers: CarrierRegistry = hass.data[DATA_CARRIERS]
     storage = ParcelStorage(hass, entry.entry_id)
     await storage.async_load()
+    # Checks the setup or re-authentication form just made with this key count too.
+    for checked_at in hass.data.get(DATA_KEY_CHECKS, {}).pop(entry.data[CONF_API_KEY], []):
+        storage.record_read(checked_at)
     client = ParcelClient(async_get_clientsession(hass), entry.data[CONF_API_KEY])
     token = entry.options.get(CONF_ACCOUNT_TOKEN)
     web_client = ParcelWebClient(web_session(hass), token) if token else None

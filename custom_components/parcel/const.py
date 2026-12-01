@@ -79,6 +79,9 @@ UNLISTED_GRACE: Final = timedelta(minutes=10)
 # keeps it until it's deleted. With a web sign-in, delivered packages stay on show
 # too, and the web app's list is read this often to see which are still there.
 DELIVERED_CHECK_INTERVAL: Final = timedelta(hours=1)
+# Carrier updates saved for each delivered package kept on show (newest first), so a
+# long history doesn't make the saved file and the panel's data grow with every one.
+KEPT_EVENTS: Final = 30
 DELIVERED_SENSOR_RETENTION: Final = timedelta(days=2)
 CARRIER_LIST_MAX_AGE: Final = timedelta(days=1)
 
@@ -124,6 +127,9 @@ STATIC_URL: Final = "/parcel_static"
 
 # hass.data keys
 DATA_CARRIERS: Final = f"{DOMAIN}_carriers"
+# When the setup and re-authentication forms checked an API key with Parcel, by key:
+# those count toward the account's 20 checks an hour once it is set up.
+DATA_KEY_CHECKS: Final = f"{DOMAIN}_key_checks"
 DATA_PANEL: Final = f"{DOMAIN}_panel"
 DATA_PANEL_LOCK: Final = f"{DOMAIN}_panel_lock"
 DATA_STATIC: Final = f"{DOMAIN}_static"

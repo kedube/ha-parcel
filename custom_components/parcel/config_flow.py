@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
+from datetime import datetime
 import logging
 import re
 from typing import TYPE_CHECKING, Any
@@ -47,6 +48,7 @@ from .const import (
     CONF_PACKAGE_SENSORS,
     CONF_REMOVE_ACCOUNT_TOKEN,
     CONF_SCAN_INTERVAL,
+    DATA_KEY_CHECKS,
     DEFAULT_SCAN_MINUTES,
     DOMAIN,
     MAX_SCAN_MINUTES,
@@ -54,7 +56,7 @@ from .const import (
     PARCEL_WEB_URL,
     WEB_SIGN_IN_DOCS_URL,
 )
-from .matching import lists_any
+from .matching import foreign_list
 from .web_sign_in import async_clear_issues, web_session
 
 if TYPE_CHECKING:
@@ -72,7 +74,12 @@ API_KEY_SCHEMA = vol.Schema(
 
 
 async def _check_api_key(hass: HomeAssistant, api_key: str) -> str | None:
-    """Return an error code, or None when Parcel accepts the key."""
+    """Return an error code, or None when Parcel accepts the key.
+
+    The check is one of the account's 20 an hour, so it is noted for setup to count.
+    """
+    checks: dict[str, list[datetime]] = hass.data.setdefault(DATA_KEY_CHECKS, {})
+    checks.setdefault(api_key, []).append(dt_util.utcnow())
     try:
         await ParcelClient(async_get_clientsession(hass), api_key).async_get_deliveries("active")
     except ParcelAuthError:
@@ -88,12 +95,13 @@ async def _check_api_key(hass: HomeAssistant, api_key: str) -> str | None:
 
 
 async def _check_account_token(
-    hass: HomeAssistant, token: str, expected: Collection[str] = ()
+    hass: HomeAssistant, token: str, active: Collection[str] = (), kept: Collection[str] = ()
 ) -> str | None:
     """Return an error code, or None when Parcel's web app accepts the token.
 
-    expected holds the normalized numbers of the account's packages on their way, when
-    they're known; a sign-in whose list has none of them is another account's.
+    active and kept hold the normalized numbers of the account's packages on their way
+    and of the delivered ones kept on show, when they're known; a sign-in whose list
+    can't be this account's (see matching.foreign_list) is another account's.
     """
     if not TOKEN_FORMAT.fullmatch(token) or TOKEN_FORBIDDEN & set(token):
         # Not something a browser would hold in a cookie, so don't send it anywhere.
@@ -109,7 +117,7 @@ async def _check_account_token(
     except ParcelError:
         _LOGGER.exception("Unexpected response from Parcel while checking the web sign-in")
         return "unknown"
-    if expected and not lists_any(items, expected):
+    if foreign_list(items, active, kept):
         return "account_token_other_account"
     return None
 
@@ -177,12 +185,12 @@ class ParcelConfigFlow(ConfigFlow, domain=DOMAIN):
 class ParcelOptionsFlow(OptionsFlowWithReload):
     """Change how Parcel behaves. Saving a change reloads the account."""
 
-    def _active_numbers(self) -> set[str]:
-        """The account's packages on their way, while it's running (empty otherwise)."""
+    def _known_numbers(self) -> tuple[set[str], set[str]]:
+        """Numbers of the packages on their way and the kept delivered ones (if running)."""
         if self.config_entry.state is not ConfigEntryState.LOADED:
-            return set()
+            return set(), set()
         coordinator: ParcelCoordinator = self.config_entry.runtime_data
-        return coordinator.active_numbers()
+        return coordinator.active_numbers(), coordinator.kept_numbers()
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """One page of options."""
@@ -196,7 +204,7 @@ class ParcelOptionsFlow(OptionsFlowWithReload):
             token = saved
             set_at = current.get(CONF_ACCOUNT_TOKEN_SET_AT)
             if pasted and pasted != saved:
-                if error := await _check_account_token(self.hass, pasted, self._active_numbers()):
+                if error := await _check_account_token(self.hass, pasted, *self._known_numbers()):
                     errors[CONF_ACCOUNT_TOKEN] = error
                 # A fresh token restarts the countdown to its expiry.
                 token, set_at = pasted, dt_util.utcnow().isoformat()

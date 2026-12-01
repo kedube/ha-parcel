@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 from pytest_homeassistant_custom_component.common import MockConfigEntry, MockUser
 from pytest_homeassistant_custom_component.typing import WebSocketGenerator
@@ -11,6 +12,7 @@ from pytest_homeassistant_custom_component.typing import WebSocketGenerator
 from homeassistant.auth.const import GROUP_ID_USER
 from homeassistant.auth.models import Credentials
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
 from .conftest import CARRIERS
@@ -40,10 +42,13 @@ async def test_subscribing_streams_the_packages(
     assert answer["success"]
     first = await client.receive_json()
     assert first["type"] == "event"
-    assert first["event"].keys() == {"entries"}
+    assert first["event"].keys() == {"entries", "can_change"}
+    assert first["event"]["can_change"] is True
     entry = first["event"]["entries"][0]
     assert {d["key"] for d in entry["deliveries"]} == {UPS_KEY, "amzlus:TBA312345678901@123-456"}
     assert entry["adds_left"] == 20
+    # Details some carriers need (a postcode, an email) aren't sent to the panel.
+    assert all("extra_information" not in d for d in entry["deliveries"])
 
     # A change at Parcel reaches the open panel.
     deliveries[0]["status_code"] = 4
@@ -209,7 +214,8 @@ async def test_read_only_users_can_look_but_not_change(
     await setup(hass, config_entry)
     client = await hass_ws_client(hass, hass_read_only_access_token)
     assert (await ask(client, type="parcel/subscribe"))["success"]
-    await client.receive_json()  # the packages
+    # The packages, and word for the panel to leave out what they can't do.
+    assert (await client.receive_json())["event"]["can_change"] is False
 
     entry_id = config_entry.entry_id
     for message in (
@@ -273,3 +279,30 @@ async def test_runaway_text_is_refused_before_parcel_sees_it(
     )
     assert answer["error"]["code"] == "invalid_format"
     mock_parcel.add.assert_not_awaited()
+
+
+async def test_one_account_that_cannot_be_checked_does_not_stop_the_others(
+    hass: HomeAssistant,
+    hass_ws_client: WebSocketGenerator,
+    mock_parcel: SimpleNamespace,
+    config_entry: MockConfigEntry,
+) -> None:
+    """Checking every account goes on past one that refuses, then says why."""
+    await setup(hass, config_entry)
+    calls: list[str] = []
+
+    async def refused() -> None:
+        calls.append("first")
+        raise HomeAssistantError("Parcel asked Home Assistant to slow down")
+
+    async def fine() -> None:
+        calls.append("second")
+
+    first = SimpleNamespace(async_manual_refresh=refused)
+    second = SimpleNamespace(async_manual_refresh=fine)
+    with patch("custom_components.parcel.websocket.coordinators_for", return_value=[first, second]):
+        client = await hass_ws_client(hass)
+        answer = await ask(client, type="parcel/refresh")
+    assert calls == ["first", "second"]
+    assert answer["error"]["code"] == "refresh_failed"
+    assert answer["error"]["message"] == "Parcel asked Home Assistant to slow down"

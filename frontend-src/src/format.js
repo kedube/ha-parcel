@@ -23,6 +23,8 @@ export function makeFormat(hass) {
   const clock = hass?.locale?.time_format;
   const hour12 = clock === '12' ? true : clock === '24' ? false : undefined;
   const timeZone = hass?.locale?.time_zone === 'server' ? hass?.config?.time_zone : undefined;
+  // Home Assistant's own time zone: where a day the carrier gave without a time belongs.
+  const homeZone = hass?.config?.time_zone || timeZone;
   const cache = new Map();
   const formatter = (key, options, zone = timeZone) => {
     const id = `${key}|${zone || ''}`;
@@ -35,11 +37,14 @@ export function makeFormat(hass) {
     }
     return cache.get(id);
   };
-  const parts = (date) => {
+  // Numbers to calculate with, not to show: Western digits and the Gregorian calendar in
+  // every language (Persian would give "۱۴۰۵-۰۸-۲۵", Thai the Buddhist year 2569).
+  const parts = (date, zone = timeZone) => {
     const out = {};
     for (const part of formatter('parts', {
       year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-    }).formatToParts(date)) out[part.type] = part.value;
+      numberingSystem: 'latn', calendar: 'gregory',
+    }, zone).formatToParts(date)) out[part.type] = part.value;
     return out;
   };
   // Date-only values ('YYYY-MM-DD') are formatted at noon UTC so no zone can shift the day.
@@ -58,6 +63,11 @@ export function makeFormat(hass) {
     /** Local calendar day of a moment, as 'YYYY-MM-DD'. */
     ymd(date) {
       const p = parts(date);
+      return `${p.year}-${p.month}-${p.day}`;
+    },
+    /** The calendar day of a moment in Home Assistant's time zone, as 'YYYY-MM-DD'. */
+    homeYmd(date) {
+      const p = parts(date, homeZone);
       return `${p.year}-${p.month}-${p.day}`;
     },
     /** Hours since local midnight, e.g. 13.5 for 1:30 PM. */

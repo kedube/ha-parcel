@@ -39,6 +39,8 @@ class ParcelUpdateEvent(ParcelEntity, EventEntity):
 
     _attr_translation_key = "package_update"
     _attr_event_types = EVENT_TYPES
+    # Tracking numbers stay out of history, as for the package sensors.
+    _unrecorded_attributes = frozenset({"tracking_number"})
 
     def __init__(self, coordinator: ParcelCoordinator) -> None:
         """Set up."""

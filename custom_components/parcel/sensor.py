@@ -186,6 +186,8 @@ class ParcelNextDeliverySensor(ParcelEntity, SensorEntity):
 
     _attr_device_class = SensorDeviceClass.TIMESTAMP
     _attr_translation_key = "next_delivery"
+    # Tracking numbers stay out of history, as for the package sensors.
+    _unrecorded_attributes = frozenset({"tracking_number"})
 
     def __init__(self, coordinator: ParcelCoordinator) -> None:
         """Set up."""
@@ -336,7 +338,13 @@ class ParcelPackageSensor(ParcelEntity, SensorEntity):
                 if delivery.eta_start
                 else None
             ),
-            "expected_end": delivery.eta_end.isoformat() if delivery.eta_end else None,
+            "expected_end": (
+                delivery.eta_end.isoformat()
+                if delivery.eta_end
+                else delivery.eta_date_end.isoformat()
+                if delivery.eta_date_end
+                else None
+            ),
             "last_update": latest.text if latest else None,
             "last_update_at": latest.when.isoformat() if latest and latest.when else None,
             "last_location": latest.location if latest else None,

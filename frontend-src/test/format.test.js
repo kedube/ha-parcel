@@ -74,3 +74,21 @@ test('an unknown language falls back instead of failing', () => {
   assert.equal(fmt.ymd(new Date('2026-11-16T12:00:00Z')), '2026-11-16');
   assert.equal(makeFormat(undefined).dayNumber('2026-11-16'), 16);
 });
+
+test('days and hours are worked out the same in every language', () => {
+  // Persian and Bengali write other digits, Thai counts Buddhist years: none of that
+  // may reach the arithmetic, only what is shown.
+  const evening = new Date('2026-11-17T03:30:00Z'); // 10:30 PM on the 16th in New York
+  for (const language of ['fa', 'bn', 'th', 'ar', 'mr', 'my', 'ne', 'de', 'ja']) {
+    const fmt = makeFormat(hass({ language }));
+    assert.equal(fmt.ymd(evening), '2026-11-16', language);
+    assert.equal(fmt.homeYmd(evening), '2026-11-16', language);
+    assert.equal(fmt.hours(evening), 22.5, language);
+  }
+});
+
+test('the home day stays in Home Assistant’s time zone when times follow the browser', () => {
+  const fmt = makeFormat({ locale: { language: 'en', time_zone: 'local' }, config: { time_zone: 'Pacific/Auckland' } });
+  const moment = new Date('2026-11-16T20:00:00Z'); // the 17th in Auckland
+  assert.equal(fmt.homeYmd(moment), '2026-11-17');
+});

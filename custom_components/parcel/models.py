@@ -297,6 +297,8 @@ class Delivery:
     eta_start: datetime | None
     eta_end: datetime | None
     eta_date: date | None
+    # The last day of a range of days ("Nov 16 – Nov 18"), when the carrier gave one.
+    eta_date_end: date | None = None
 
     @classmethod
     def from_api(cls, raw: Mapping[str, Any], tz: tzinfo) -> Delivery:
@@ -330,7 +332,7 @@ class Delivery:
                     additional=_clean(item.get("additional")),
                 )
             )
-        eta_start, eta_end, eta_date = _parse_eta(raw, tz)
+        eta_start, eta_end, eta_date, eta_date_end = _parse_eta(raw, tz)
         return cls(
             key=package_key(carrier_code, tracking_number, extra_information),
             tracking_number=tracking_number,
@@ -342,6 +344,7 @@ class Delivery:
             eta_start=eta_start,
             eta_end=eta_end,
             eta_date=eta_date,
+            eta_date_end=eta_date_end,
         )
 
     @property
@@ -371,6 +374,14 @@ class Delivery:
         when = self.eta_start or self.eta_end
         return when.astimezone(tz).date() if when else None
 
+    def expected_last_day(self, tz: tzinfo) -> date | None:
+        """The last local date the package is expected by: the end of a range, if any."""
+        if self.eta_date_end:
+            return self.eta_date_end
+        if self.eta_end:
+            return self.eta_end.astimezone(tz).date()
+        return self.expected_day(tz)
+
     def expected_sort_time(self, tz: tzinfo) -> datetime | None:
         """A comparable moment for sorting by expected arrival."""
         if self.eta_start or self.eta_end:
@@ -391,6 +402,7 @@ class Delivery:
             "eta_start": self.eta_start.isoformat() if self.eta_start else None,
             "eta_end": self.eta_end.isoformat() if self.eta_end else None,
             "eta_date": self.eta_date.isoformat() if self.eta_date else None,
+            "eta_date_end": self.eta_date_end.isoformat() if self.eta_date_end else None,
             "extra_information": self.extra_information,
             "events": [event.as_dict() for event in self.events],
         }
@@ -398,26 +410,42 @@ class Delivery:
 
 def _parse_eta(
     raw: Mapping[str, Any], tz: tzinfo
-) -> tuple[datetime | None, datetime | None, date | None]:
-    """Expected window, or a date with no time ("2026-11-16 00:00:00" means a date only)."""
-    has_timestamp = raw.get("timestamp_expected") is not None
-    start = parse_parcel_datetime(raw.get("timestamp_expected"), tz) or parse_parcel_datetime(
-        raw.get("date_expected"), tz
-    )
-    end = parse_parcel_datetime(raw.get("timestamp_expected_end"), tz) or parse_parcel_datetime(
-        raw.get("date_expected_end"), tz
-    )
+) -> tuple[datetime | None, datetime | None, date | None, date | None]:
+    """Expected window (start, end), or expected days (first, last).
+
+    Parcel writes a day with no time as midnight ("2026-11-16 00:00:00"), and the end
+    of a day as midnight or 23:59. A date counts as a time only when it comes from a
+    usable timestamp: a placeholder timestamp (such as 0) is ignored, so it can't turn
+    a day into "12 AM".
+    """
+    start_stamp = parse_parcel_datetime(raw.get("timestamp_expected"), tz)
+    end_stamp = parse_parcel_datetime(raw.get("timestamp_expected_end"), tz)
+    start = start_stamp or parse_parcel_datetime(raw.get("date_expected"), tz)
+    end = end_stamp or parse_parcel_datetime(raw.get("date_expected_end"), tz)
     if start is None and end is None:
-        return None, None, None
-    if start is not None and not has_timestamp:
-        local_start = start.astimezone(tz)
-        if local_start.time() == time(0, 0) and (
-            end is None or end.astimezone(tz).time() >= time(23, 59)
-        ):
-            return None, None, local_start.date()
+        return None, None, None, None
+    local_start = start.astimezone(tz) if start else None
+    local_end = end.astimezone(tz) if end else None
+    start_is_day = (
+        local_start is not None and start_stamp is None and local_start.time() == time(0, 0)
+    )
+    end_is_day = (
+        local_end is not None
+        and end_stamp is None
+        and (local_end.time() == time(0, 0) or local_end.time() >= time(23, 59))
+    )
+    if local_start is None and local_end is not None and end_is_day:
+        return None, None, local_end.date(), None  # "by Tuesday"
+    if local_start is not None and start_is_day:
+        first = local_start.date()
+        if local_end is None or end_is_day:
+            last = local_end.date() if local_end else None
+            return None, None, first, last if last and last > first else None
+        if local_end.date() == first:
+            return None, end, None, None  # "by 5 PM" that day
     if start is not None and end is not None and end < start:
         end = None
-    return start, end, None
+    return start, end, None, None
 
 
 def join_names(names: list[str]) -> str:
