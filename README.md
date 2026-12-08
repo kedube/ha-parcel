@@ -2,6 +2,14 @@
   <img src="https://raw.githubusercontent.com/kedube/ha-parcel/main/brand/banner.png" alt="Parcel for Home Assistant">
 </h1>
 
+<p align="center">
+  <a href="https://hacs.xyz"><img src="https://img.shields.io/badge/HACS-Custom-41BDF5.svg" alt="HACS Custom"></a>
+  <a href="https://github.com/kedube/ha-parcel/releases"><img src="https://img.shields.io/github/v/release/kedube/ha-parcel" alt="GitHub release"></a>
+  <a href="https://github.com/kedube/ha-parcel/actions/workflows/ci.yml"><img src="https://github.com/kedube/ha-parcel/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/Home%20Assistant-2026.10%2B-41BDF5.svg" alt="Home Assistant 2026.10+">
+  <a href="https://github.com/kedube/ha-parcel/blob/main/LICENSE"><img src="https://img.shields.io/github/license/kedube/ha-parcel" alt="License"></a>
+</p>
+
 Follow your [Parcel](https://parcelapp.net) deliveries in Home Assistant. You get a **Packages** sidebar panel to see, add and delete packages, plus sensors, events and automation triggers such as "3 packages are out for delivery" and "Your coffee grinder was delivered".
 
 This is an unofficial integration. It isn't made by or affiliated with Parcel. Its logo was drawn for this project in the style of the Parcel app's icon; it isn't Parcel's own artwork.
@@ -38,9 +46,41 @@ The panel on a phone: today at a glance, a package's details, and adding a packa
 
 ## Install
 
-**With HACS:** in HACS, open the menu › **Custom repositories**, add `https://github.com/kedube/ha-parcel` as an **Integration**, then install **Parcel** and restart Home Assistant.
+### With HACS (recommended)
 
-**By hand:** download `parcel.zip` from the [latest release](https://github.com/kedube/ha-parcel/releases/latest), unzip it into a new `config/custom_components/parcel` folder in your Home Assistant configuration, and restart.
+Parcel isn't in the HACS store, so you add it to [HACS](https://hacs.xyz) as a custom repository. The quickest way is this button. It opens Parcel in HACS on your Home Assistant and offers to add the repository:
+
+[![Open your Home Assistant instance and open this repository inside HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=kedube&repository=ha-parcel&category=integration)
+
+Or add it yourself:
+
+1. In Home Assistant, open **HACS**.
+2. Open the ⋮ menu at the top right and select **Custom repositories**.
+3. Paste `https://github.com/kedube/ha-parcel` into **Repository**, choose **Integration** as the **Type**, and select **Add**. Then close the dialog.
+4. Search HACS for **Parcel**, open it, and select **Download**.
+5. Restart Home Assistant.
+
+Then [set it up](#set-up).
+
+### Updating
+
+HACS offers each new release as an update, with its release notes. Install the update and restart Home Assistant. The [releases page](https://github.com/kedube/ha-parcel/releases) lists the changes in every release.
+
+### By hand
+
+1. Download `parcel.zip` from the [latest release](https://github.com/kedube/ha-parcel/releases/latest).
+2. Unzip it into a new `parcel` folder inside the `custom_components` folder of your Home Assistant configuration folder, creating `custom_components` if it isn't there.
+3. Restart Home Assistant.
+
+Installs by hand don't get update notices. To update, delete the `parcel` folder and repeat these steps, so no files from the old version are left behind.
+
+### Removing
+
+1. Go to **Settings › Devices & services › Parcel**. For each Parcel account, open its ⋮ menu and select **Delete**. This also deletes the package details Home Assistant kept for that account.
+2. In HACS, open **Parcel**, open the ⋮ menu and select **Remove**. If you installed by hand, delete the `custom_components/parcel` folder instead.
+3. Restart Home Assistant.
+
+This doesn't change anything in your Parcel account. To stop the API key working, revoke it on the **API** page at [web.parcelapp.net](https://web.parcelapp.net). To cancel a saved [web sign-in](#let-home-assistant-delete-packages), sign out there.
 
 ## Get your Parcel API key
 
