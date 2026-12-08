@@ -4,6 +4,7 @@
   "categories": ["productivity_information.shopping_groceries"],
   "codeowners": ["@kedube"],
   "config_flow": true,
+  "connectivity": ["cloud"],
   "dependencies": ["frontend", "http", "panel_custom", "websocket_api"],
   "documentation": "https://github.com/kedube/ha-parcel",
   "integration_type": "service",

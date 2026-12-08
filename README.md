@@ -46,25 +46,33 @@ The panel on a phone: today at a glance, a package's details, and adding a packa
 
 ## Install
 
-### With HACS (recommended)
+<!-- ha-marketplace:exclude-start -->
+### With the Marketplace (recommended)
 
-Parcel isn't in the HACS store, so you add it to [HACS](https://hacs.xyz) as a custom repository. The quickest way is this button. It opens Parcel in HACS on your Home Assistant and offers to add the repository:
+Parcel isn't in the Marketplace catalog, so you add it from its GitHub link. The quickest way is this button. It opens Parcel in the Marketplace on your Home Assistant and offers to add it:
 
-[![Open your Home Assistant instance and open this repository inside HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=kedube&repository=ha-parcel&category=integration)
+[![Open your Home Assistant instance and open this repository in the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=kedube&repository=ha-parcel&category=integration)
 
 Or add it yourself:
 
-1. In Home Assistant, open **HACS**.
+1. Go to **Settings › Marketplace**.
+2. In the upper-right corner, select **Add from link**.
+3. Under **GitHub link**, enter `https://github.com/kedube/ha-parcel` and select **Add**. The first time you add a repository this way, the Marketplace asks you to connect a GitHub account. It only reads public information.
+4. Open **Parcel** in the list, select **Install**, and select **Install** again in the dialog.
+
+Parcel's setup opens when the install is done, with no restart needed. If you close it, [set it up](#set-up) later.
+
+### With HACS (Home Assistant 2026.10)
+
+Home Assistant 2026.11 replaced HACS with the Marketplace, and moves anything installed with HACS over on its own. On 2026.10, the button above opens Parcel in HACS instead. Or add it yourself:
+
+1. Open **HACS**.
 2. Open the ⋮ menu at the top right and select **Custom repositories**.
 3. Paste `https://github.com/kedube/ha-parcel` into **Repository**, choose **Integration** as the **Type**, and select **Add**. Then close the dialog.
 4. Search HACS for **Parcel**, open it, and select **Download**.
 5. Restart Home Assistant.
 
 Then [set it up](#set-up).
-
-### Updating
-
-HACS offers each new release as an update, with its release notes. Install the update and restart Home Assistant. The [releases page](https://github.com/kedube/ha-parcel/releases) lists the changes in every release.
 
 ### By hand
 
@@ -73,12 +81,21 @@ HACS offers each new release as an update, with its release notes. Install the u
 3. Restart Home Assistant.
 
 Installs by hand don't get update notices. To update, delete the `parcel` folder and repeat these steps, so no files from the old version are left behind.
+<!-- ha-marketplace:exclude-end -->
+
+### Updating
+
+New versions show up under **Settings › Updates**, with their release notes. Install the update, then restart Home Assistant. The Marketplace adds a repair under **Settings › System › Repairs** that can restart it for you. The [releases page](https://github.com/kedube/ha-parcel/releases) lists the changes in every release.
 
 ### Removing
 
-1. Go to **Settings › Devices & services › Parcel**. For each Parcel account, open its ⋮ menu and select **Delete**. This also deletes the package details Home Assistant kept for that account.
-2. In HACS, open **Parcel**, open the ⋮ menu and select **Remove**. If you installed by hand, delete the `custom_components/parcel` folder instead.
-3. Restart Home Assistant.
+1. Go to **Settings › Marketplace**, open **Parcel**, and select ⋮ › **Uninstall** in the upper-right corner.
+2. While a Parcel account is still set up, the Marketplace lists it. Select **Delete and uninstall** to delete the accounts and uninstall Parcel in one step. Deleting an account also deletes the package details Home Assistant kept for it.
+3. Restart Home Assistant. A repair offers to do it for you.
+
+<!-- ha-marketplace:exclude-start -->
+With HACS, or if you installed by hand, first delete each Parcel account: go to **Settings › Devices & services › Parcel**, open the account's ⋮ menu and select **Delete**. Then, in HACS, open **Parcel** and select ⋮ › **Remove**, or delete the `custom_components/parcel` folder. Restart Home Assistant.
+<!-- ha-marketplace:exclude-end -->
 
 This doesn't change anything in your Parcel account. To stop the API key working, revoke it on the **API** page at [web.parcelapp.net](https://web.parcelapp.net). To cancel a saved [web sign-in](#let-home-assistant-delete-packages), sign out there.
 
